@@ -30,6 +30,12 @@ refanno --version
 
 环境包含 Python、`pysam` 和 `miniprot`。最后一步安装 RefAnno 包和 `refanno` 命令，`--no-deps` 避免 pip 重复安装 conda 已管理的依赖。
 
+也可以用容器（镜像随版本 tag 自动构建到 `ghcr.io/shengxinzhuan/refanno`）：
+
+```bash
+docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.3.0 --version
+```
+
 ## 快速开始
 
 ```bash
@@ -351,9 +357,24 @@ samtools index -c isoseq.bam
 --max-isoforms 3            每基因总转录本上限，范围 1–3
 --id-prefix REFA            输出基因 ID 前缀
 --outdir DIR                输出目录，必需
+--citation                  打印引用信息并退出
 ```
 
 蛋白比对结果会在输出目录缓存。缓存按基因组、蛋白、miniprot 版本、线程数和选项的 SHA256 指纹校验，任一项改变即自动失效并重新比对，不需要手动换输出目录。
+
+### 消融开关
+
+基准评测用，逐个关闭设计模块以度量其对结果的影响。默认全部关闭，开启与否都会记录在 `run_manifest.json` 的 `parameters` 中。
+
+```text
+--no-family-rescue          关闭重复家族救援：无直接证据的家族成员按 unique_no_evidence 淘汰
+--no-splice-scores          忽略 minisplice：不训练、不加载位点分数，也不把 spsc 传给 miniprot
+--uniform-source-weights    所有输入集合权重设为 1.0
+--keep-locus-conflicts      保留同座位冲突中排名较低的结构，不做冲突删除
+--rank-by-source-weight     主代表排序时来源权重优先于结构覆盖度
+```
+
+`--utr-consensus` 与 `--max-isoforms 1` 本身就是对应模块的开关，不另设参数。
 
 ## 工程结构与测试
 
@@ -361,17 +382,21 @@ samtools index -c isoseq.bam
 
 ```text
 refanno/
-├── cli.py             命令行与主流程
-├── models.py          转录本、长读链和蛋白命中数据模型
+├── cli.py             命令行与主流程；validate / calibrate 子命令按首参数分派
+├── models.py          转录本、长读链和蛋白命中数据模型；ORF 状态判定
 ├── evidence.py        GFF/BAM/BED12、蛋白与深度证据
 ├── splice.py          minisplice 训练、预测、缓存与位点索引
 ├── adjudication.py    结构评估、保留和代表裁决
 ├── consensus.py       UTR 共识与可变剪切
+├── matching.py        预测注释对参考的匹配与四级指标（calibrate 与 bench 共用）
+├── validate.py        refanno validate：用转录证据独立检验任意 GFF3
+├── calibrate.py       refanno calibrate：用参考注释校准各证据等级
 ├── output.py          GFF3、蛋白、报告和摘要输出
-└── audit.py           运行清单与输入输出校验和
+└── audit.py           运行清单（含分阶段计时与资源）、输入输出校验和
+bench/                 基准评测脚本（数据下载、比对、输入集、指标、分层、消融、敏感度）
 ```
 
-`RefAnno.py` 是源码兼容入口；安装后的 `refanno` 和 `python -m refanno` 使用同一个 `refanno.cli` 主流程。输出摘要有独立的 `output_schema_version`，报告列由端到端测试固定。
+`RefAnno.py` 是源码兼容入口；安装后的 `refanno`、`refanno-validate`、`refanno-calibrate` 和 `python -m refanno` 使用同一套实现。输出摘要有独立的 `output_schema_version`（当前 1.3），报告列由端到端测试固定。
 
 开发模式安装和测试：
 
@@ -380,7 +405,7 @@ python -m pip install --no-deps -e .
 python -m unittest discover -v
 ```
 
-测试共 7 个端到端用例，覆盖真实合成 BAM 的深度与 junction（含深度累加器按唯一/多重分开、多 CDS 块求和的直接校验）、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、真实 UTR 修订的 `changes.tsv` 记录，以及 miniprot 缓存复用与输入改变后的缓存失效。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试。
+测试共 30 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_golden.py` 把默认运行的 15 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
 
 ## 输出
 
@@ -390,7 +415,7 @@ python -m unittest discover -v
 | `final.proteins.faa` | 高置信层全部转录本按最终 CDS 翻译的蛋白 |
 | `weak.gff3` | 弱支持基因：`family_indirect`、`annotation_only`、`untested` 且非共识；属性与 final 相同但明确隔离，不建议直接进入下游分析 |
 | `weak.proteins.faa` | 弱支持层转录本的蛋白 |
-| `decision_report.tsv` | 结构状态、证据等级、保留原因、代表依据及各类证据指标 |
+| `decision_report.tsv` | 结构状态、证据等级、ORF 状态、保留原因、代表依据、各类证据指标、同链来源模型 |
 | `decision_events.tsv` | 每个输入模型的去向：主代表、替代转录本或淘汰，以及原因和相关模型 |
 | `junction_evidence.tsv` | 逐 junction 的 unique/multi reads、Iso-seq 分子、motif 和支持状态 |
 | `supporting_junctions.bed` | 最终主代表和替代转录本的支持 junction，可直接载入 IGV |
@@ -404,12 +429,13 @@ python -m unittest discover -v
 | `input_fates.tsv` | 每套输入的模型数、完整 CDS 数、结构支持数和最终去向 |
 | `qc_report.html` | 离线 QC 报告：运行概览、证据等级与保留原因分布、输入集合命运、最终基因集结构、逐 BAM 与 junction 统计、Iso-seq/蛋白证据分布、重复家族与救援、复查优先级 Top 50 |
 | `summary.json` | 软件与输出格式版本，以及基因、转录本、结构状态、修订和证据等级统计 |
-| `run_manifest.json` | 命令、参数、运行环境版本、起止时间、输入输出文件大小与 SHA256；每个 BAM 另记录比对数、MAPQ 通过数和含剪接 reads 数 |
+| `run_manifest.json` | 命令、参数、运行环境版本、起止时间、分阶段耗时（`phases_seconds`）、峰值内存与 CPU（`resources`）、输入输出文件大小与 SHA256；每个 BAM 另记录比对数、MAPQ 通过数和含剪接 reads 数 |
 | `miniprot.cache.json` | 蛋白比对缓存指纹，输入或参数改变时自动失效 |
 
 `decision_report.tsv` 不再提供混合 `score`。主要字段包括：
 
 - `structure_status`、`structure_coverage`、`junctions_supported`、`junctions_total`：结构可信程度；
+- `complete_cds`、`orf_status`：按最终 CDS 翻译判定，`orf_status` 为 complete / no_start / no_stop / no_start_no_stop / internal_stop / frame_error；
 - `evidence_class`：模型最终依据的最高证据等级，含义见下节；
 - `reason`：基因保留原因；
 - `selection`：主代表选择依据；
@@ -417,6 +443,7 @@ python -m unittest discover -v
 - `splice_sites_supported`、`splice_min_score`：minisplice 序列校验的内含子通过数与最弱位点分数；
 - `protein_target`、`protein_identity`、`protein_coverage`、`protein_query_coverage`：同源蛋白证据；
 - `family_support`、`family_donors`、`duplicate_type/cluster/size`：重复家族证据、donor 与标记；
+- `support`、`n_source_sets`、`source_models`：同链组包含的输入集合名、集合数与全部来源模型；
 - `review`：内部终止子、家族间接保留或 UTR 共识不确定等复核标签；
 - `output_tier`：`final`（高置信）或 `weak`（弱支持）。
 
@@ -443,6 +470,44 @@ python -m unittest discover -v
 
 `qc_report.html` 不依赖外部资源，可直接用浏览器打开。报告分九节：运行概览；证据链（证据等级、保留原因、主代表依据、结构状态分布，证据等级 × 单外显子交叉表，final/weak 分层 × 证据等级，可选的 minisplice 序列校验小节）；输入集合命运（保留率、final/weak 贡献、淘汰原因分布、集合间一致链矩阵）；最终基因集的外显子数/CDS 长度/转录本数分布；RNA 证据（逐 BAM 统计并对剪接率异常的 BAM 给出警告、主代表 junction 支持与弱支持 junction 列表、CDS 深度与覆盖度分箱及二维交叉）；Iso-seq 证据（含 UTR 修订的长度变化分布）；蛋白同源证据（一致性分布，并在命中高度一致时提示自我确认风险）；重复与基因家族（含家族救援明细）；复查优先级（review 标记计数与按风险分排序的 Top 50 基因）。基因数量和 BUSCO 不能单独证明结构正确，QC 报告因此以证据等级分布、复查清单和结构变更为主线，而不是只给一个通过比例。
 
+## 留出验证：`refanno validate`
+
+不看参考注释，只用转录证据检验任意 GFF3（RefAnno 的 final/weak/dropped，或 EVM、Mikado、PASA 的输出）。典型用法是留出验证：RefAnno 不喂 Iso-seq 跑一遍，再用 Iso-seq 独立检验保下来的基因。
+
+```bash
+refanno validate \
+  --gff RefAnno_holdout/final.gff3 \
+  --weak-gff RefAnno_holdout/weak.gff3 \
+  --dropped-gff RefAnno_holdout/dropped.gff3 \
+  --genome genome.fa \
+  --isoseq isoseq.bam \
+  --bam RNA.sorted.bam \
+  --decision-report RefAnno_holdout/decision_report.tsv \
+  --outdir holdout_validate
+```
+
+每条含 CDS 的转录本得到一个判定：`exact`（Iso-seq 分子精确支持完整 CDS 剪接链，默认 ≥2 个分子）、`partial`（至少一个 junction 有 Iso-seq 或二代支持）、`depth_only`（只有 CDS 深度）、`none`（有 Iso-seq 读段覆盖该位点但无支持）、`untestable`（Iso-seq 在该位点没有读段，不计入分母）。输出 `validation.tsv`（逐转录本）、`validation_by_class.tsv`（按 output_tier × evidence_class 的支持率）和 `validation_summary.json`。给了 `--decision-report` 时按 `transcript_id` 连接证据等级；没给则只按 tier 汇总。
+
+阈值：`--min-molecules`（默认 2）、`--min-coverage`（精确链所需 CDS 覆盖，默认 0.9）、`--min-sj`（junction 所需二代 unique reads，默认 3）。
+
+## 分级校准：`refanno calibrate`
+
+有可信参考注释时，度量每个证据等级和置信色带的真实正确率。匹配口径（CDS 内含子链完全相同；单外显子 CDS 互覆 ≥0.8；预测链是参考链子集记为 contained）与 `bench/` 评测完全一致。
+
+```bash
+refanno calibrate \
+  --gff RefAnno_out/final.gff3 \
+  --weak-gff RefAnno_out/weak.gff3 \
+  --reference trusted_annotation.gff3 \
+  --outdir calibration
+```
+
+输出 `per_gene.tsv`（每个基因的等级、色带、分值、匹配状态与参考基因）、`calibration_by_class.tsv`（tier × evidence_class 的 n / exact / contained / unmatched / precision / Wilson 95% 区间）、`calibration_by_band.tsv`（同上，按色带）和 `calibration.json`。`--subset genes.txt` 只对指定参考基因计 recall。
+
+## 基准评测
+
+`bench/` 提供与 EVM / Mikado / PASA 同输入对比的脚本：参考数据下载、STAR/minimap2 比对、四套输入集、四级指标与 ORF 完整率、按表达量/输入一致数/串联簇分层、消融矩阵和阈值敏感度。数据规则、指标定义与当前状态见 `bench/README.md`。
+
 ## 对接 GSAman 人工矫正
 
 RefAnno 的输出可以直接进入 [GSAman](https://github.com/CJ-Chen/GSAman) 的"人工介入"矫正流程。推荐按以下方式组织轨道：
@@ -465,6 +530,6 @@ RefAnno 的输出可以直接进入 [GSAman](https://github.com/CJ-Chen/GSAman) 
 
 BED 第 5 列 score 是 0–1000 的置信度：以证据等级为基准分（isoseq_exact 900、short_read_complete 800、short_read_partial 550、homology_only 400、family_indirect 300、annotation_only 200），每有一个不支持的 junction 扣 30、每有一个复查标记扣 50，内部终止子直接压到 50。`curation_sites.bed` 的排序规则与 `qc_report.html` 第 9 节的风险分一致。
 
-## 许可证
+## 许可证与引用
 
-RefAnno 使用 MIT License，详见 `LICENSE`。
+RefAnno 使用 MIT License，详见 `LICENSE`。`refanno --citation` 打印引用信息；`CITATION.cff` 供 Zenodo 生成版本 DOI，引用时请同时注明软件版本和文章。
