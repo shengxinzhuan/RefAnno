@@ -15,11 +15,12 @@ from tests.synthetic import build_multiexon, build_single_exon
 REPORT_FIELDS = [
     "gene_id", "transcript_id", "role", "chrom", "start", "end", "strand", "source_model",
     "structure_status", "evidence_class", "structure_coverage", "junctions_supported", "junctions_total",
-    "canonical_junctions", "splice_sites_supported", "splice_min_score", "complete_cds",
+    "canonical_junctions", "splice_sites_supported", "splice_min_score", "complete_cds", "orf_status",
     "cds_depth", "cds_coverage", "cds_multi_depth",
     "cds_multi_coverage", "family_support", "family_donors", "isoform_molecules", "protein_target",
     "protein_identity", "protein_coverage", "protein_query_coverage", "duplicate_type",
-    "duplicate_cluster", "duplicate_size", "support", "reason", "selection", "review", "output_tier",
+    "duplicate_cluster", "duplicate_size", "support", "n_source_sets", "source_models",
+    "reason", "selection", "review", "output_tier",
 ]
 
 
@@ -52,8 +53,8 @@ class WorkflowTests(unittest.TestCase):
             rows = list(reader)
         with (outdir / "summary.json").open() as handle:
             summary = json.load(handle)
-        self.assertEqual(summary["refanno_version"], "1.2.0")
-        self.assertEqual(summary["output_schema_version"], "1.2")
+        self.assertEqual(summary["refanno_version"], "1.3.0")
+        self.assertEqual(summary["output_schema_version"], "1.3")
         return rows, summary
 
     def read_tsv(self, path):
@@ -63,8 +64,8 @@ class WorkflowTests(unittest.TestCase):
     def assert_manifest(self, outdir):
         manifest = json.loads((outdir / "run_manifest.json").read_text())
         self.assertEqual(manifest["status"], "completed")
-        self.assertEqual(manifest["refanno_version"], "1.2.0")
-        self.assertEqual(manifest["output_schema_version"], "1.2")
+        self.assertEqual(manifest["refanno_version"], "1.3.0")
+        self.assertEqual(manifest["output_schema_version"], "1.3")
         self.assertTrue(manifest["inputs"])
         self.assertTrue(all(len(record["sha256"]) == 64 for record in manifest["inputs"]))
         for record in manifest["inputs"]:
@@ -235,6 +236,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(primary["junctions_total"], "1")
         self.assertEqual(primary["canonical_junctions"], "1")
         self.assertEqual(primary["selection"], "isoseq_chain_abundance")
+        self.assertEqual(primary["orf_status"], "complete")
+        self.assertEqual(primary["n_source_sets"], "1")
+        self.assertEqual(primary["source_models"], "setA|txsetA")
+        self.assertEqual(alternative["orf_status"], "complete")
         self.assertGreater(float(primary["cds_depth"]), float(alternative["cds_depth"]))
         self.assertEqual(alternative["source_model"], "setB|txsetB")
         self.assertEqual(alternative["isoform_molecules"], "2")
@@ -351,7 +356,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_version(self):
         result = self.run_command([sys.executable, str(self.script), "--version"])
-        self.assertEqual(result.stdout.strip(), "RefAnno 1.2.0")
+        self.assertEqual(result.stdout.strip(), "RefAnno 1.3.0")
+
+    def test_citation(self):
+        result = self.run_command([sys.executable, str(self.script), "--citation"])
+        self.assertIn("github.com/shengxinzhuan/RefAnno", result.stdout)
+        self.assertIn("RefAnno 1.3.0", result.stdout)
 
 
 if __name__ == "__main__":

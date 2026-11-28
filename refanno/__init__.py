@@ -1,3 +1,7 @@
-__version__ = "1.2.0"
-OUTPUT_SCHEMA_VERSION = "1.2"
+__version__ = "1.3.0"
+OUTPUT_SCHEMA_VERSION = "1.3"
 DESCRIPTION = "RefAnno: multi-evidence gene structure refinement and representative annotation."
+CITATION = """RefAnno 1.3.0 — multi-evidence gene structure refinement and representative annotation
+Software: https://github.com/shengxinzhuan/RefAnno  (MIT License)
+Please cite the RefAnno article (in preparation) together with the version you used;
+the archived release with Zenodo DOI is listed on the GitHub release page."""

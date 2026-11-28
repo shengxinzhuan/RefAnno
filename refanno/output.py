@@ -6,7 +6,7 @@ from collections import Counter
 
 from . import OUTPUT_SCHEMA_VERSION, __version__
 from .adjudication import chain_groups, cluster_loci, detect_duplicate_clusters
-from .models import attr_text, natural_key, overlap, translate
+from .models import ORF_LABELS, attr_text, natural_key, overlap, translate
 
 
 def utr_segments(exons, cds, strand):
@@ -419,6 +419,7 @@ def write_review_qc(outdir, winners, models, records, relations, genome, args,
     exon_bins = Counter(_bin(len(m.exons), exon_edges) for m in primary_models)
     cds_bins = Counter(_bin(m.cds_len, cds_edges) for m in primary_models)
     isoform_bins = Counter(str(1 + len(winner["alternatives"])) for winner in winners)
+    orf_bins = Counter(m.orf_status for m in primary_models)
     consensus3 = reason_counts.get("3set_chain_consensus", 0)
     consensus2 = reason_counts.get("2set_chain_consensus", 0)
     struct_rows = [
@@ -435,7 +436,11 @@ def write_review_qc(outdir, winners, models, records, relations, genome, args,
         "<h2>4. 最终基因集结构</h2><table>" + struct_overview + "</table>"
         "<h3>4.1 外显子数分布</h3>" + _dist_table(exon_bins, order=[e[0] for e in exon_edges], label="Exons") +
         "<h3>4.2 CDS 长度分布 (bp)</h3>" + _dist_table(cds_bins, order=[e[0] for e in cds_edges], label="CDS length") +
-        "<h3>4.3 每基因转录本数分布</h3>" + _dist_table(isoform_bins, order=["1", "2", "3"], label="Isoforms"))
+        "<h3>4.3 每基因转录本数分布</h3>" + _dist_table(isoform_bins, order=["1", "2", "3"], label="Isoforms") +
+        "<h3>4.4 ORF 状态（主代表）</h3>"
+        '<p class="dim">按最终 CDS 翻译判定：complete 为 ATG 起始、无内部终止子、以终止密码子结束；'
+        'frame_error 为 CDS 长度不是 3 的倍数。orf_status 同步记录在 decision_report.tsv。</p>'
+        + _dist_table(orf_bins, order=list(ORF_LABELS), label="ORF status"))
 
     rna_sections = []
     if bam_stats:
@@ -749,11 +754,12 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
         weak_gff.write("##gff-version 3\n")
         fields = ["gene_id", "transcript_id", "role", "chrom", "start", "end", "strand", "source_model",
                   "structure_status", "evidence_class", "structure_coverage", "junctions_supported", "junctions_total",
-                  "canonical_junctions", "splice_sites_supported", "splice_min_score", "complete_cds",
+                  "canonical_junctions", "splice_sites_supported", "splice_min_score", "complete_cds", "orf_status",
                   "cds_depth", "cds_coverage", "cds_multi_depth",
                   "cds_multi_coverage", "family_support", "family_donors", "isoform_molecules", "protein_target",
                   "protein_identity", "protein_coverage", "protein_query_coverage", "duplicate_type",
-                  "duplicate_cluster", "duplicate_size", "support", "reason", "selection", "review", "output_tier"]
+                  "duplicate_cluster", "duplicate_size", "support", "n_source_sets", "source_models",
+                  "reason", "selection", "review", "output_tier"]
         writer = csv.DictWriter(report, fieldnames=fields, delimiter="\t", extrasaction="ignore")
         writer.writeheader()
         for index, winner in enumerate(winners, 1):
@@ -811,7 +817,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                              "canonical_junctions": model.canonical_junctions,
                              "splice_sites_supported": model.splice_supported,
                              "splice_min_score": "" if model.splice_min_score is None else f"{model.splice_min_score:.1f}",
-                             "complete_cds": int(model.complete_cds),
+                             "complete_cds": int(model.complete_cds), "orf_status": model.orf_status,
                              "cds_depth": f"{model.depth:.3f}", "cds_coverage": f"{model.coverage:.3f}",
                              "cds_multi_depth": f"{model.multi_depth:.3f}",
                              "cds_multi_coverage": f"{model.multi_coverage:.3f}",
@@ -825,6 +831,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                              "duplicate_cluster": duplicate["cluster"] if duplicate else "",
                              "duplicate_size": duplicate["size"] if duplicate else "",
                              "support": "+".join(sorted(winner["sources"])),
+                             "n_source_sets": len(winner["sources"]),
+                             "source_models": "+".join(sorted(m.source_model for m in winner["group"])),
                              "reason": winner["reason"], "selection": winner["selection"],
                              "review": ",".join(sorted(set(model.review))), "output_tier": tier})
             for rank, (alternative, support) in enumerate(alternatives, 2):
@@ -849,7 +857,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                  "canonical_junctions": alternative.canonical_junctions,
                                  "splice_sites_supported": alternative.splice_supported,
                                  "splice_min_score": "" if alternative.splice_min_score is None else f"{alternative.splice_min_score:.1f}",
-                                 "complete_cds": int(alternative.complete_cds),
+                                 "complete_cds": int(alternative.complete_cds), "orf_status": alternative.orf_status,
                                  "cds_depth": f"{alternative.depth:.3f}", "cds_coverage": f"{alternative.coverage:.3f}",
                                  "cds_multi_depth": f"{alternative.multi_depth:.3f}",
                                  "cds_multi_coverage": f"{alternative.multi_coverage:.3f}",
@@ -862,7 +870,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                  "duplicate_type": duplicate["type"] if duplicate else "",
                                  "duplicate_cluster": duplicate["cluster"] if duplicate else "",
                                  "duplicate_size": duplicate["size"] if duplicate else "",
-                                 "support": alternative.set_name,
+                                 "support": alternative.set_name, "n_source_sets": 1,
+                                 "source_models": alternative.source_model,
                                  "reason": "isoseq_exact_chain", "selection": "isoseq_chain_abundance",
                                  "review": "", "output_tier": tier})
 

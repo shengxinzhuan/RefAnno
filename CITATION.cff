@@ -1,0 +1,20 @@
+# CITATION file for RefAnno. 请把 authors 换成实际作者列表后再发 release；
+# Zenodo 会读取本文件生成 DOI 元数据。
+cff-version: 1.2.0
+message: "If you use RefAnno, please cite both the software version and the article."
+title: "RefAnno: multi-evidence gene structure refinement and representative annotation"
+type: software
+authors:
+  - name: "RefAnno contributors"
+    affiliation: "RefAnno project"
+repository: https://github.com/shengxinzhuan/RefAnno
+repository-code: https://github.com/shengxinzhuan/RefAnno
+license: MIT
+version: 1.3.0
+date-released: "2026-11-28"
+keywords:
+  - gene annotation
+  - structural annotation
+  - evidence integration
+  - RNA-seq
+  - Iso-seq

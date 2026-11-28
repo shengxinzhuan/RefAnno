@@ -68,6 +68,33 @@ def translate(seq):
     return "".join(CODON_TABLE.get(seq[i:i + 3], "X") for i in range(0, len(seq) - 2, 3))
 
 
+ORF_LABELS = ["complete", "no_start", "no_stop", "no_start_no_stop", "internal_stop", "frame_error"]
+
+
+def orf_status(seq):
+    protein = translate(seq)
+    return {
+        "phase_ok": len(seq) % 3 == 0,
+        "has_start": seq.startswith("ATG"),
+        "has_stop": protein.endswith("*"),
+        "internal_stop": "*" in protein[:-1],
+    }
+
+
+def orf_label(status):
+    if not status["phase_ok"]:
+        return "frame_error"
+    if status["internal_stop"]:
+        return "internal_stop"
+    if not status["has_start"] and not status["has_stop"]:
+        return "no_start_no_stop"
+    if not status["has_start"]:
+        return "no_start"
+    if not status["has_stop"]:
+        return "no_stop"
+    return "complete"
+
+
 @dataclass
 class Model:
     set_name: str
@@ -84,6 +111,9 @@ class Model:
     junctions_supported: int = 0
     canonical_junctions: int = 0
     complete_cds: bool = False
+    has_start: bool = False
+    has_stop: bool = False
+    orf_status: str = "untested"
     rna_supported: bool = False
     protein_supported: bool = False
     depth: float = 0.0

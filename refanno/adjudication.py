@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
 
-from .models import blocks_coverage, natural_key, overlap, translate
+from .models import blocks_coverage, natural_key, overlap, orf_label, orf_status, translate
 
 
 def reciprocal_cds_overlap(a, b):
@@ -85,12 +85,13 @@ def evaluate_models(models, sj, iso, proteins, depth, genome, weights, min_sj, m
 
         protein_key = (model.chrom, model.strand, tuple(model.cds))
         if protein_key not in protein_cache:
-            seq = genome.cds_sequence(model)
-            protein = translate(seq)
-            complete = len(seq) % 3 == 0 and seq.startswith("ATG") and protein.endswith("*") and "*" not in protein[:-1]
-            protein_cache[protein_key] = (complete, "*" in protein[:-1])
-        model.complete_cds, internal_stop = protein_cache[protein_key]
-        if internal_stop:
+            status = orf_status(genome.cds_sequence(model))
+            complete = status["phase_ok"] and status["has_start"] and status["has_stop"] and not status["internal_stop"]
+            protein_cache[protein_key] = (complete, status)
+        model.complete_cds, status = protein_cache[protein_key]
+        model.has_start, model.has_stop = status["has_start"], status["has_stop"]
+        model.orf_status = orf_label(status)
+        if status["internal_stop"]:
             model.review.append("internal_stop")
         protein_hit = proteins.best(model, min_protein_identity)
         if protein_hit:

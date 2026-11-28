@@ -3,7 +3,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-from . import DESCRIPTION, __version__
+from . import CITATION, DESCRIPTION, __version__
 from .audit import write_run_manifest
 from .adjudication import choose_representatives, cluster_loci, evaluate_models, prepare_tandem_evidence
 from .consensus import apply_utr_consensus, attach_isoforms
@@ -33,12 +33,19 @@ def named_paths(specs):
     return out
 
 
+class CitationAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(CITATION)
+        parser.exit()
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog="示例：\n  refanno --set annevo=a.gff3 --set helixer=h.gff3 "
                                             "--genome genome.fa --proteins related.faa --bam RNA.bam "
                                             "--outdir RefAnno_out")
     parser.add_argument("--version", action="version", version=f"RefAnno {__version__}")
+    parser.add_argument("--citation", action=CitationAction, nargs=0, help="打印引用信息并退出")
     parser.add_argument("--set", action="append", required=True, metavar="NAME=GFF", help="输入注释，可多次")
     parser.add_argument("--genome", required=True, help="基因组 FASTA")
     parser.add_argument("--sj", action="append", default=[], help=argparse.SUPPRESS)
