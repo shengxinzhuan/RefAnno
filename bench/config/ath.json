@@ -1,0 +1,30 @@
+{
+  "code": "ath",
+  "species": "Arabidopsis thaliana",
+  "reference": "TAIR10.1 (NCBI RefSeq GCF_000001735.4)，早于 Iso-seq，避免循环验证",
+  "genome_size_mb": 120,
+  "mirror": {
+    "provider": "NGDC GWH",
+    "host": "https://download.cncb.ac.cn/assembly/ncbi",
+    "note": "国内镜像，GWH genomeId 1329（TAIR10.1）/ 19057（A. lyrata）；url 保留 NCBI 原始地址，mirror_url 为 GWH 页面解析结果，2026-11-28 校验可下载"
+  },
+  "files": [
+    {"name": "genome.fa.gz", "role": "genome", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/735/GCF_000001735.4_TAIR10.1/GCF_000001735.4_TAIR10.1_genomic.fna.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/000/001/Arabidopsis_thaliana_thale_cress_TAIR10.1_GCF_000001735.4/GCF_000001735.4_TAIR10.1_genomic.fna.gz"},
+    {"name": "annotation.gff.gz", "role": "reference_annotation", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/735/GCF_000001735.4_TAIR10.1/GCF_000001735.4_TAIR10.1_genomic.gff.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/000/001/Arabidopsis_thaliana_thale_cress_TAIR10.1_GCF_000001735.4/GCF_000001735.4_TAIR10.1_genomic.gff.gz"},
+    {"name": "reference.proteins.faa.gz", "role": "reference_proteins", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/735/GCF_000001735.4_TAIR10.1/GCF_000001735.4_TAIR10.1_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/000/001/Arabidopsis_thaliana_thale_cress_TAIR10.1_GCF_000001735.4/GCF_000001735.4_TAIR10.1_protein.faa.gz"},
+    {"name": "relative.proteins.faa.gz", "role": "relative_proteins", "status": "verified",
+     "note": "Arabidopsis lyrata v.1.0",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/004/255/GCF_000004255.1_v.1.0/GCF_000004255.1_v.1.0_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/000/004/Arabidopsis_lyrata_subsp._lyrata_lyrate_rockcress_v.1.0_GCF_000004255.1/GCF_000004255.1_v.1.0_protein.faa.gz"}
+  ],
+  "sra": {
+    "short_read": {"runs": [], "note": "M0：选 ≥2 组织、合计 ≥50M 对读段的 NCBI SRA run，用 sra-tools prefetch/fasterq-dump"},
+    "isoseq": {"runs": [], "note": "M0：AtRTD3 配套 Iso-seq SRA run；若不可得，改用 Ensembl Plants / ENA 的拟南芥 Iso-seq"}
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "code": "osa",
+  "species": "Oryza sativa",
+  "reference": "IRGSP-1.0 / MSU7 (NCBI RefSeq GCF_001433935.1)",
+  "genome_size_mb": 373,
+  "mirror": {
+    "provider": "NGDC GWH",
+    "host": "https://download.cncb.ac.cn/assembly/ncbi",
+    "note": "国内镜像，GWH genomeId 18706（IRGSP-1.0）/ 18015（B. distachyon v3.0）；2026-11-28 校验可下载"
+  },
+  "files": [
+    {"name": "genome.fa.gz", "role": "genome", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/001/433/935/GCF_001433935.1_IRGSP-1.0/GCF_001433935.1_IRGSP-1.0_genomic.fna.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/001/433/Oryza_sativa_Japonica_Group_Japanese_rice_IRGSP-1.0_GCF_001433935.1/GCF_001433935.1_IRGSP-1.0_genomic.fna.gz"},
+    {"name": "annotation.gff.gz", "role": "reference_annotation", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/001/433/935/GCF_001433935.1_IRGSP-1.0/GCF_001433935.1_IRGSP-1.0_genomic.gff.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/001/433/Oryza_sativa_Japonica_Group_Japanese_rice_IRGSP-1.0_GCF_001433935.1/GCF_001433935.1_IRGSP-1.0_genomic.gff.gz"},
+    {"name": "reference.proteins.faa.gz", "role": "reference_proteins", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/001/433/935/GCF_001433935.1_IRGSP-1.0/GCF_001433935.1_IRGSP-1.0_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/001/433/Oryza_sativa_Japonica_Group_Japanese_rice_IRGSP-1.0_GCF_001433935.1/GCF_001433935.1_IRGSP-1.0_protein.faa.gz"},
+    {"name": "relative.proteins.faa.gz", "role": "relative_proteins", "status": "verified",
+     "note": "Brachypodium distachyon v3.0；M0 若找到 O. glaberrima CG14 或 Leersia perrieri 的蛋白可替换",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/505/GCF_000005505.3_Brachypodium_distachyon_v3.0/GCF_000005505.3_Brachypodium_distachyon_v3.0_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Plants/GCF/000/005/Brachypodium_distachyon_stiff_brome_Brachypodium_distachyon_v3.0_GCF_000005505.3/GCF_000005505.3_Brachypodium_distachyon_v3.0_protein.faa.gz"}
+  ],
+  "sra": {
+    "short_read": {"runs": [], "note": "M0：选 ≥2 组织的公开 rice RNA-seq"},
+    "isoseq": {"runs": [], "note": "M0：公开 rice Iso-seq（NCBI SRA / ENA）"}
+  }
+}

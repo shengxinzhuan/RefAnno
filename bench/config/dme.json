@@ -1,0 +1,31 @@
+{
+  "code": "dme",
+  "species": "Drosophila melanogaster",
+  "reference": "Release 6 plus ISO1 MT (NCBI RefSeq GCF_000001215.4)",
+  "genome_size_mb": 140,
+  "optional": true,
+  "mirror": {
+    "provider": "NGDC GWH",
+    "host": "https://download.cncb.ac.cn/assembly/ncbi",
+    "note": "国内镜像，GWH genomeId 14236（Release 6）/ 14245（D. simulans Prin_Dsim_3.1）；2026-11-28 校验可下载"
+  },
+  "files": [
+    {"name": "genome.fa.gz", "role": "genome", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/215/GCF_000001215.4_Release_6_plus_ISO1_MT/GCF_000001215.4_Release_6_plus_ISO1_MT_genomic.fna.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Animals/GCF/000/001/Drosophila_melanogaster_fruit_fly_Release_6_plus_ISO1_MT_GCF_000001215.4/GCF_000001215.4_Release_6_plus_ISO1_MT_genomic.fna.gz"},
+    {"name": "annotation.gff.gz", "role": "reference_annotation", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/215/GCF_000001215.4_Release_6_plus_ISO1_MT/GCF_000001215.4_Release_6_plus_ISO1_MT_genomic.gff.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Animals/GCF/000/001/Drosophila_melanogaster_fruit_fly_Release_6_plus_ISO1_MT_GCF_000001215.4/GCF_000001215.4_Release_6_plus_ISO1_MT_genomic.gff.gz"},
+    {"name": "reference.proteins.faa.gz", "role": "reference_proteins", "status": "verified",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/215/GCF_000001215.4_Release_6_plus_ISO1_MT/GCF_000001215.4_Release_6_plus_ISO1_MT_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Animals/GCF/000/001/Drosophila_melanogaster_fruit_fly_Release_6_plus_ISO1_MT_GCF_000001215.4/GCF_000001215.4_Release_6_plus_ISO1_MT_protein.faa.gz"},
+    {"name": "relative.proteins.faa.gz", "role": "relative_proteins", "status": "verified",
+     "note": "Drosophila simulans Prin_Dsim_3.1 (GCF_016746395.2，染色体水平)",
+     "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/016/746/395/GCF_016746395.2_Prin_Dsim_3.1/GCF_016746395.2_Prin_Dsim_3.1_protein.faa.gz",
+     "mirror_url": "https://download.cncb.ac.cn/assembly/ncbi/Animals/GCF/016/746/Drosophila_simulans_flies_Prin_Dsim_3.1_GCF_016746395.2/GCF_016746395.2_Prin_Dsim_3.1_protein.faa.gz"}
+  ],
+  "sra": {
+    "short_read": {"runs": [], "note": "M0：选 ≥2 发育阶段/组织"},
+    "isoseq": {"runs": [], "note": "M0：公开 fly Iso-seq"}
+  }
+}

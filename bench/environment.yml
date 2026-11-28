@@ -1,0 +1,21 @@
+name: refanno_bench
+# 竞品评测环境（与 RefAnno 自身环境分开）。2026-11-28 在 ath chr1 上验证过的组合。
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - evidencemodeler=2.1.0
+  - mikado=2.3.5rc3          # CLI/模块 2.3.4
+  - pasa=2.5.3
+  - transdecoder
+  - stringtie=2.1.7
+  - star=2.7.10b
+  - minimap2=2.31
+  - samtools=1.25
+  - gffcompare=0.12.10
+  - sra-tools
+  - numpy=1.26
+  # Mikado 2.3.x 与 pandas 2.x 不兼容（serialise 报 'Engine' object has no attribute 'cursor'）
+  - pandas=1.5.3
+  - sqlalchemy=1.4
