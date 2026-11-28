@@ -188,6 +188,8 @@ def representative_rank(item, args):
     protein_metrics = (model.protein_coverage, model.protein_query_coverage, model.protein_identity) if evidence_rank == 3 else (0, 0, 0)
     metrics = (evidence_rank, model.complete_cds, model.structure_coverage, splice_fraction, model.iso_support,
                model.depth, model.coverage) + protein_metrics + (len(sources), model.source_weight)
+    if args.rank_by_source_weight:
+        metrics = (model.source_weight,) + metrics[:-1]
     return descending_rank(metrics, model.key)
 
 
@@ -226,7 +228,7 @@ def choose_representatives(loci, sj, iso, proteins, args, trusted, tandem_info):
                 reason = "unique_with_evidence"
             elif model_has_protein(best, proteins, args):
                 reason = "unique_with_protein"
-            elif family.get("family_support") and "internal_stop" not in best.review:
+            elif not args.no_family_rescue and family.get("family_support") and "internal_stop" not in best.review:
                 reason = "tandem_family_support"
                 best.family_support = family["family_support"]
                 best.family_cluster = family["cluster"]
@@ -243,9 +245,10 @@ def choose_representatives(loci, sj, iso, proteins, args, trusted, tandem_info):
         surviving = []
         for item in kept:
             best = item[0]
-            conflict = next((other for other in surviving
-                             if best.strand == other[0].strand
-                             and max(reciprocal_cds_overlap(best, other[0])) > args.conflict_overlap), None)
+            conflict = None if args.keep_locus_conflicts else next(
+                (other for other in surviving
+                 if best.strand == other[0].strand
+                 and max(reciprocal_cds_overlap(best, other[0])) > args.conflict_overlap), None)
             if conflict is not None:
                 for model in item[1]:
                     dropped[model.key] = "locus_conflict_lower_rank"

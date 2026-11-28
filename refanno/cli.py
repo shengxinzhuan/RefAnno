@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timezone
 
 from . import CITATION, DESCRIPTION, __version__
-from .audit import write_run_manifest
+from .audit import new_phases, timed, write_run_manifest
 from .adjudication import choose_representatives, cluster_loci, evaluate_models, prepare_tandem_evidence
 from .consensus import apply_utr_consensus, attach_isoforms
 from .evidence import (
@@ -22,6 +22,10 @@ from .evidence import (
 )
 from .output import write_outputs
 from .splice import SpliceIndex, pick_training_models, run_minisplice
+from .calibrate import main as calibrate_main
+from .validate import main as validate_main
+
+SUBCOMMANDS = {"validate": validate_main, "calibrate": calibrate_main}
 
 
 def named_paths(specs):
@@ -80,6 +84,16 @@ def parse_args(argv=None):
     parser.add_argument("--utr-consensus", action="store_true", help="用 Iso-seq 局部主导链替换 UTR 外显子，CDS 不变")
     parser.add_argument("--utr-min-molecules", type=int, default=2)
     parser.add_argument("--utr-dominance", type=float, default=0.6)
+    ablation = parser.add_argument_group("消融开关", "基准评测用：逐个关闭设计模块，度量其对结果的影响；默认全部关闭")
+    ablation.add_argument("--no-family-rescue", action="store_true",
+                          help="关闭重复家族救援：无直接证据的家族成员按 unique_no_evidence 淘汰")
+    ablation.add_argument("--no-splice-scores", action="store_true",
+                          help="忽略 minisplice：不训练、不加载剪接位点分数，也不把 spsc 传给 miniprot")
+    ablation.add_argument("--uniform-source-weights", action="store_true", help="所有输入集合权重设为 1.0")
+    ablation.add_argument("--keep-locus-conflicts", action="store_true",
+                          help="保留同座位冲突中排名较低的结构，不做冲突删除")
+    ablation.add_argument("--rank-by-source-weight", action="store_true",
+                          help="主代表排序时来源权重优先于结构覆盖度")
     args = parser.parse_args(argv)
     if args.max_isoforms < 1 or args.max_isoforms > 3:
         parser.error("--max-isoforms 必须为 1–3")
@@ -102,44 +116,51 @@ def parse_args(argv=None):
 def run(argv=None):
     started = datetime.now(timezone.utc)
     args = parse_args(argv)
-    genome = Genome(args.genome)
-    models = []
-    for name, path in named_paths(args.set):
-        loaded = parse_gff(path, name)
-        print(f"[{name}] {len(loaded)} coding transcripts", flush=True)
-        models.extend(loaded)
-    if not models:
-        raise RuntimeError("没有读到含 CDS 的转录本")
-    trusted = {"egapx", "eviann", "e"} | {x.lower() for x in args.trusted_set}
-    loci = cluster_loci(models)
-    splice_scores = args.splice_scores
-    if args.minisplice and not splice_scores:
-        train_models, train_source = pick_training_models(models, loci, trusted)
-        print(f"minisplice: training on {len(train_models)} transcripts ({train_source})", flush=True)
-        splice_scores = run_minisplice(args.minisplice, args.genome, args.threads, args.outdir,
-                                       train_models, models, model_path=args.splice_model)
+    phases = new_phases()
+    with timed(phases, "load_inputs"):
+        genome = Genome(args.genome)
+        models = []
+        for name, path in named_paths(args.set):
+            loaded = parse_gff(path, name)
+            print(f"[{name}] {len(loaded)} coding transcripts", flush=True)
+            models.extend(loaded)
+        if not models:
+            raise RuntimeError("没有读到含 CDS 的转录本")
+        trusted = {"egapx", "eviann", "e"} | {x.lower() for x in args.trusted_set}
+        loci = cluster_loci(models)
+    splice_scores = None if args.no_splice_scores else args.splice_scores
+    if args.no_splice_scores and (args.minisplice or args.splice_scores):
+        print("ablation: --no-splice-scores 生效，忽略 minisplice 剪接位点分数", flush=True)
+    if args.minisplice and not splice_scores and not args.no_splice_scores:
+        with timed(phases, "minisplice"):
+            train_models, train_source = pick_training_models(models, loci, trusted)
+            print(f"minisplice: training on {len(train_models)} transcripts ({train_source})", flush=True)
+            splice_scores = run_minisplice(args.minisplice, args.genome, args.threads, args.outdir,
+                                           train_models, models, model_path=args.splice_model)
     splice_index = None
     if splice_scores:
         splice_index = SpliceIndex()
         loaded = splice_index.load(splice_scores, models)
         print(f"splice sites: {loaded} model junction sites scored", flush=True)
-    sj = SJIndex()
-    for path in args.sj:
-        sj.load(path)
-    depth = DepthIndex(args.bam, models)
-    bam_stats = load_bam_junctions(args.bam, genome, sj, depth)
-    chains = []
-    for path in args.isoseq:
-        if path.lower().endswith((".bam", ".cram")):
-            chains.extend(load_iso_bam(path, genome))
-        else:
-            chains.extend(load_bed12(path))
-    iso = IsoIndex(chains)
+    with timed(phases, "bam_scan"):
+        sj = SJIndex()
+        for path in args.sj:
+            sj.load(path)
+        depth = DepthIndex(args.bam, models)
+        bam_stats = load_bam_junctions(args.bam, genome, sj, depth)
+        chains = []
+        for path in args.isoseq:
+            if path.lower().endswith((".bam", ".cram")):
+                chains.extend(load_iso_bam(path, genome))
+            else:
+                chains.extend(load_bed12(path))
+        iso = IsoIndex(chains)
     protein_lengths = load_protein_lengths(args.proteins) if args.proteins else {}
     miniprot_gff = args.miniprot_gff
     if args.proteins and not miniprot_gff:
-        miniprot_gff = run_miniprot(args.genome, args.proteins, args.miniprot, args.threads, args.outdir,
-                                    spsc=splice_scores)
+        with timed(phases, "miniprot"):
+            miniprot_gff = run_miniprot(args.genome, args.proteins, args.miniprot, args.threads, args.outdir,
+                                        spsc=splice_scores)
     protein_evidence = ProteinIndex(miniprot_gff or "", protein_lengths)
     hits = [hit for values in protein_evidence.by_chrom.values() for hit in values]
     identical = sum(1 for hit in hits if hit.identity >= 0.999)
@@ -151,25 +172,35 @@ def run(argv=None):
     weights = {"egapx": 3.0, "eviann": 3.0, "e": 3.0, "braker": 2.0, "helixer": 1.0, "annevo": 1.0}
     for name, value in named_paths(args.set_weight):
         weights[name.lower()] = float(value)
-    evaluate_models(models, sj, iso, protein_evidence, depth, genome, weights, args.min_sj,
-                    args.min_isoform_molecules, args.min_cds_coverage, args.min_protein_identity,
-                    splice=splice_index, min_splice_score=args.min_splice_score)
-    tandem_info = prepare_tandem_evidence(loci, sj, protein_evidence, genome, args)
-    winners, dropped, relations = choose_representatives(loci, sj, iso, protein_evidence, args, trusted, tandem_info)
+    if args.uniform_source_weights:
+        weights = {}
+        print("ablation: --uniform-source-weights 生效，所有集合权重为 1.0", flush=True)
+    with timed(phases, "evaluate"):
+        evaluate_models(models, sj, iso, protein_evidence, depth, genome, weights, args.min_sj,
+                        args.min_isoform_molecules, args.min_cds_coverage, args.min_protein_identity,
+                        splice=splice_index, min_splice_score=args.min_splice_score)
+        tandem_info = prepare_tandem_evidence(loci, sj, protein_evidence, genome, args)
+    with timed(phases, "adjudicate"):
+        winners, dropped, relations = choose_representatives(loci, sj, iso, protein_evidence, args, trusted, tandem_info)
     print(f"selected {len(winners)} primary genes from {len(loci)} loci", flush=True)
-    if args.utr_consensus:
-        apply_utr_consensus(winners, iso, args)
-    if args.max_isoforms > 1 and len(iso):
-        attach_isoforms(winners, sj, iso, genome, args)
-    summary = write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
-                            bam_stats=bam_stats, protein_evidence=protein_evidence)
-    write_run_manifest(args, argv, started, summary, bam_stats)
+    with timed(phases, "utr_isoforms"):
+        if args.utr_consensus:
+            apply_utr_consensus(winners, iso, args)
+        if args.max_isoforms > 1 and len(iso):
+            attach_isoforms(winners, sj, iso, genome, args)
+    with timed(phases, "output"):
+        summary = write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
+                                bam_stats=bam_stats, protein_evidence=protein_evidence)
+    write_run_manifest(args, argv, started, summary, bam_stats, phases=phases)
     print(json.dumps(summary, ensure_ascii=False), flush=True)
     print(f"输出目录：{args.outdir}", flush=True)
     return summary
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in SUBCOMMANDS:
+        return SUBCOMMANDS[argv[0]](argv[1:])
     try:
         run(argv)
     except (OSError, ValueError, RuntimeError) as exc:
