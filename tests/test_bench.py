@@ -1,7 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from bench.ablation_lib import collect, variant_names, write
 from bench.metrics_lib import evaluate, orf_summary, to_rows, write_outputs
 from bench.strata_lib import build_strata, load_strata, write_strata
 from refanno.evidence import Genome
@@ -74,6 +76,51 @@ class StrataLibTests(unittest.TestCase):
             loaded = load_strata(str(root / "strata.tsv"))
             self.assertEqual(set(loaded), {"agreement", "tandem", "expressed", "depth_bin"})
             self.assertEqual(loaded["agreement"], {"genesetA": "1"})
+
+
+class AblationLibTests(unittest.TestCase):
+    def build(self, root, name, final, weak, alt, exact, supported, weak_exact):
+        variant = root / name
+        (variant / "validate").mkdir(parents=True)
+        (variant / "summary.json").write_text(json.dumps(
+            {"final_genes": final, "weak_genes": weak, "alternative_transcripts": alt}))
+        (variant / "validate" / "validation_summary.json").write_text(json.dumps(
+            {"groups": {"final": {"exact_rate": exact, "supported_rate": supported},
+                        "weak": {"exact_rate": weak_exact}}}))
+
+    def test_collect_orders_baseline_first_and_computes_deltas(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.build(root, "baseline", 100, 5, 10, 0.60, 0.80, 0.05)
+            self.build(root, "no-family-rescue", 90, 0, 8, 0.62, 0.81, 0.0)
+            self.build(root, "keep-locus-conflicts", 150, 6, 30, 0.34, 0.82, 0.03)
+            names = variant_names(root)
+            self.assertEqual(names[0], "baseline")
+            self.assertEqual(names[1:], ["keep-locus-conflicts", "no-family-rescue"])
+            rows = collect(root, names)
+            self.assertEqual(len(rows), 3)
+            rescue = next(row for row in rows if row["variant"] == "no-family-rescue")
+            self.assertEqual(rescue["final_genes"], 90)
+            self.assertEqual(rescue["delta_final_genes"], -10)
+            self.assertEqual(rescue["delta_exact_rate"], 0.02)
+            self.assertEqual(rescue["delta_supported_rate"], 0.01)
+            self.assertEqual(rescue["weak_exact_rate"], 0.0)
+            conflicts = next(row for row in rows if row["variant"] == "keep-locus-conflicts")
+            self.assertEqual(conflicts["delta_exact_rate"], -0.26)
+            path = write(root, rows)
+            header = path.read_text().splitlines()[0].split("\t")
+            self.assertEqual(header[0], "variant")
+            self.assertIn("delta_final_genes", header)
+
+    def test_missing_validation_keeps_row_with_blank_rates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "summary.json").write_text(json.dumps({"final_genes": 7}))
+            rows = collect(root, ["baseline"])
+            self.assertEqual(rows[0]["final_genes"], 7)
+            self.assertEqual(rows[0]["final_exact_rate"], "")
+            self.assertEqual(rows[0]["delta_final_genes"], 0)
 
 
 if __name__ == "__main__":
