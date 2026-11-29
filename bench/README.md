@@ -76,11 +76,24 @@ REFANNO_CMD="..." bash bench/60_sensitivity.sh bench/results/ath/sensitivity ben
 - **PASA 是 SQLite 模式**（`DBI_DRIVER` 非 mysql 时默认 SQLite，`DBD::SQLite` 已随包）；`PASAHOME` 由 conda activate 脚本导出，必须经 `conda/mamba run` 激活后运行。基因组与转录本 FASTA 的头部要**只留 accession**（去掉描述）。流程分两段：`-C -R` 建库+比对组装（`--ALIGNERS gmap`），再 `-A -L --annots` 做注释比较（**第一次必须带 `-L` 把注释装进库**，否则 comparer 只走 "no version of the annotation" 分支，输出 0 字节），输出 `*.gene_structures_post_PASA_updates.*.gff3`。另注意 2.5.3 的 `Nuc_translator.pm` 有 bug：`--GENETIC_CODE universal` 会触发 "code universal is not recognized"，不传该参数即可（默认就是 universal）。
 - EVM chr1 冒烟指标（以参考注释为唯一 gene prediction 输入，仅验证管线）：6,946 基因，内含子级 Sen 93.4 / Prec 100.0，转录本级 Sen 68.5 / Prec 70.6。Mikado 7,247 mRNA / 6,715 位点，外显子级 96.1 / 95.0、碱基级 96.9 / 98.5。PASA stage1 793 s、stage2 约 27 min，7,151 mRNA / 7,056 位点，外显子级 99.7 / 99.8、内含子级 100.0 / 100.0。三者都以参考注释为输入，指标只能说明管线通了，不能当评测结论；真实评测要换成三套 de novo 输入。
 
+## M2 记录（ath chr1 真实输入，2026-11-28）
+
+开始用真实 de novo 预测替换参考注释，并逐工具对比 TAIR10.1 chr1。这一批踩到的坑：
+
+- **ANNEVO 与 numpy 2 不兼容**：`annevo` 环境的 numpy 是 2.2.6，torch 2.1.0 是对 numpy 1.x 编译的，预测阶段在 `outputs.cpu().numpy()` 报 `RuntimeError: Numpy is not available`。不要动原环境，叠加一个 venv 即可：`python -m venv --system-site-packages` 后 `pip install numpy==1.26.4`；`annotation.py` 把 `sys.executable` 传给 `prediction.py`，所以用 venv 的 python 启动即可。chr1（30 Mb，Magnoliopsida 模型，RTX 3060）总耗时 108 s，其中 GPU 预测 49.6 s、解码 39.3 s。
+- **ANNEVO chr1 真实指标**（Magnoliopsida 模型，无任何证据）：6,441 mRNA / 6,441 位点；对 TAIR10.1 chr1 外显子级 64.5 / 70.6、内含子级 88.0 / 95.9、内含子链 58.1 / 65.3。
+- **miniprot 0.18 的 GFF 带 `##PAF` 注释行**（A. lyrata 蛋白、chr1 139 s、6,758 条 PAF）：EVM 的 `miniprot_GFF_2_EVM_alignment_GFF3.py` 依赖这些行，所以原始 `sets/miniprot.gff3` 保留；但 gffcompare/gffread 会把 `##PAF` 当特征解析并报错，比较前要 `grep -v '^##PAF'` 生成 clean 版本。miniprot 对 chr1：16,969 mRNA / 6,355 位点，外显子级 58.7 / 47.4、内含子级 80.9 / 80.7。
+- **Helixer 模型在 Zenodo**（25 MB，`land_plant_v0.3_m_0100.h5`）。`fetch_helixer_models.py` 的 `requests.get` 没有超时，网络抖动时会一直挂着不报错；改用 `curl -L -C - --retry` 下载，模型放到 `<model_path>/land_plant/`，下载完用 `HELIXER_MODEL=...` 传给 `20_inputs.sh`。手动指定模型时还要给 `--subsequence-length 21384`（land_plant 模型的标准子序列长度），否则 Helixer 直接断言失败；另外 0.3.x 的末端后处理需要 `helixer_post_bin`（HelixerPost 仓库，本机已编译在 `/public/home/senior007/biosoft/HelixerPost/target/release/`），必须把该目录加进 `PATH`；该二进制没有 rpath，运行时若报 `libhdf5.so.310: cannot open shared object file`，再补 `LD_LIBRARY_PATH=$HELIXER_ENV/lib`。
+- **PASA 的 FASTA 头不能二次加 `>`**：用 awk 简化头部时写成 `print ">"$1` 会把 `>NC_...` 变成 `>>NC_...`，gmap 于是把整个转录本集当成一条序列，stage1 只验证 1 条、stage2 输出 0 字节。正确写法是 `print ">" substr($1,2)`（已在 `30_run_tools.sh` 修正并重跑）。
+- **消融矩阵（wcyl，6 变体）**：baseline final 30,807 / weak 123 / 备选 847，Iso-seq exact 0.599、支持率 0.807；`keep-locus-conflicts` 涨到 57,601 个基因但 exact 只有 0.336（过滤器主要在丢"有覆盖、结构错"的重复座位）；`no-family-rescue` 只把 weak 从 123 清零；`no-splice-scores` 影响 47 个基因；`rank-by-source-weight` 基因 -435、备选转录本 +177。`refanno validate` 对每个变体都可独立复算，不需要参考注释。
+- **三套真实输入下的 chr1 对比**（TAIR10.1 chr1 为参考，指标为 外显子 Sen/Prec）：Helixer 78.5/76.9、Mikado 78.0/76.8、PASA 79.0/70.8（转录本 9,102、位点 7,073）、EVM 63.7/69.8、RefAnno 62.3/68.4（6,821 基因）。RefAnno 在没有转录组时低于最强单套输入：`unique_no_evidence` 丢掉 3,041 条单套注释、代表选择被 `protein_coverage` 主导（6,499/6,821），这是"纯蛋白证据"场景的已知边界，论文里单独成节；有 RNA 证据时（wcyl）才体现增益。详见 `tmpdir/refanno_paper_plan/细则_T1-T10.md` 第四批。
+- **`30_run_tools.sh` 改为动态输入集**：只统计实际存在的 `sets/{helixer,annevo,braker,miniprot}.gff3`，至少两套才跑；RefAnno 一律用 `python RefAnno.py`（`REFANNO_PYTHON` 可覆盖）而不是 PATH 里可能过期的 `refanno` 入口；Mikado `configure --gff` 只接受**逗号分隔的一个参数**，不能重复 `--gff`；EVM 的 gene predictions 只取 de novo 集合，miniprot 只作蛋白比对。
+
 ## M0 待办
 
 - [x] 装 EVM / Mikado / PASA（bioconda），在 ath 单条染色体跑通
 - [ ] 填 SRA run（ath/osa/dme 二代 ≥2 组织、Iso-seq），确认 reads 数与组织
 - [x] dme 近缘蛋白（D. simulans Prin_Dsim_3.1, GCF_016746395.2）
-- [ ] 用真实三套 de novo 输入重跑 EVM/Mikado/PASA，替换冒烟用的参考注释
-- [ ] PASA `-A` 多来源合并写法在真实输入上复验（当前用 `prep_evm.py --no-collapse` 拼三套）
+- [x] 用真实三套 de novo 输入（ANNEVO/Helixer/miniprot）重跑 EVM/Mikado/PASA
+- [x] PASA `-A` 多来源合并写法在真实输入上复验（`prep_evm.py --no-collapse` 拼三套）
 

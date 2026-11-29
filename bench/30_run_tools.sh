@@ -26,17 +26,40 @@ record() { echo "$(date -u +%FT%TZ) $*" >> "$out/CMD.txt"; }
 bams=$(ls "$data"/bam/*.bam 2>/dev/null | grep -v '\.iso\.bam$' | tr '\n' ' ' || true)
 isos=$(ls "$data"/bam/*.iso.bam 2>/dev/null | tr '\n' ' ' || true)
 
+repo=$(cd "$(dirname "$0")/.." && pwd)
+refanno_python=${REFANNO_PYTHON:-python3}
+sets=(); input_sets=()
+for name in helixer annevo braker; do
+  [ -s "$data/sets/$name.gff3" ] && sets+=("$name=$data/sets/$name.gff3")
+done
+input_sets=("${sets[@]}")
+[ -s "$data/sets/miniprot.gff3" ] && input_sets+=("miniprot=$data/sets/miniprot.gff3")
+if [ ${#input_sets[@]} -lt 2 ]; then
+  echo "need at least two input sets among $data/sets/{helixer,annevo,braker,miniprot}.gff3" >&2
+  exit 1
+fi
+set_args=(); gff_args=(); evm_args=(); set_paths=()
+for item in "${input_sets[@]}"; do
+  set_args+=(--set "$item")
+  gff_args+=(--gff "$item")
+  set_paths+=("${item#*=}")
+done
+for item in "${sets[@]}"; do evm_args+=(--gff "$item"); done
+mikado_gffs=$(IFS=,; echo "${set_paths[*]}")
+echo "input sets: ${input_sets[*]}"
+
 for tool in $tools; do
   case "$tool" in
     refanno)
-      args=(--set "helixer=$data/sets/helixer.gff3" --set "annevo=$data/sets/annevo.gff3" --set "braker=$data/sets/braker.gff3"
-            --genome "$data/genome.fa" --proteins "$data/relative.proteins.faa" --threads "$threads" --utr-consensus
-            --miniprot-gff "$data/sets/miniprot.gff3")
+      args=("${set_args[@]}" --genome "$data/genome.fa" --threads "$threads")
+      [ -s "$data/relative.proteins.faa" ] && args+=(--proteins "$data/relative.proteins.faa")
+      [ -s "$data/sets/miniprot.gff3" ] && args+=(--miniprot-gff "$data/sets/miniprot.gff3")
       for bam in $bams; do args+=(--bam "$bam"); done
       for iso in $isos; do args+=(--isoseq "$iso"); done
+      [ -n "$isos" ] && args+=(--utr-consensus)
       [ -n "${MINISPLICE:-}" ] && args+=(--minisplice "$MINISPLICE")
-      refanno "${args[@]}" --outdir "$out/refanno"
-      record "refanno $(refanno --version) ${args[*]} --outdir $out/refanno"
+      "$refanno_python" "$repo/RefAnno.py" "${args[@]}" --outdir "$out/refanno"
+      record "refanno $("$refanno_python" "$repo/RefAnno.py" --version) ${args[*]} --outdir $out/refanno"
       python3 - "$out/refanno" <<'EOF'
 import os, sys
 out = sys.argv[1]
@@ -51,17 +74,13 @@ EOF
       if [ -z "$evm_bin" ]; then echo "skip evm: EVidenceModeler not in PATH (set EVM_BIN)" >&2; continue; fi
       evmutils=$(dirname "$evm_bin")/EvmUtils
       work="$out/evm"; mkdir -p "$work/prep"
-      python3 "$(dirname "$0")/prep_evm.py" \
-        --gff "helixer=$data/sets/helixer.gff3" \
-        --gff "annevo=$data/sets/annevo.gff3" \
-        --gff "braker=$data/sets/braker.gff3" \
-        --out "$work/prep/gene_predictions.gff3"
+      if [ ${#sets[@]} -lt 1 ]; then echo "skip evm: need at least one de novo set (helixer/annevo/braker)" >&2; continue; fi
+      if [ ! -s "$data/sets/miniprot.gff3" ]; then echo "skip evm: need <data>/sets/miniprot.gff3" >&2; continue; fi
+      python3 "$(dirname "$0")/prep_evm.py" "${evm_args[@]}" --out "$work/prep/gene_predictions.gff3"
       python3 "$evmutils/misc/miniprot_GFF_2_EVM_alignment_GFF3.py" \
         "$data/sets/miniprot.gff3" > "$work/prep/protein_alignments.gff3"
       {
-        printf 'ABINITIO_PREDICTION\thelxer\t1\n'
-        printf 'ABINITIO_PREDICTION\tannevo\t1\n'
-        printf 'ABINITIO_PREDICTION\tbraker\t1\n'
+        for item in "${sets[@]}"; do printf 'ABINITIO_PREDICTION\t%s\t1\n' "${item%%=*}"; done
         printf 'PROTEIN\tminiprot\t1\n'
       } > "$work/prep/weights.txt"
       "$evmutils/partition_EVM_inputs.pl" --partition_dir "$work/partitions" \
@@ -84,7 +103,7 @@ EOF
       if ! command -v mikado >/dev/null 2>&1; then echo "skip mikado: mikado not in PATH" >&2; continue; fi
       work="$out/mikado"; mkdir -p "$work"
       scoring=${MIKADO_SCORING:-$(python3 -c 'import os, Mikado; print(os.path.join(os.path.dirname(Mikado.__file__), "configuration", "scoring_files", "plant.yaml"))')}
-      mikado configure --gff "$data/sets/helixer.gff3" --gff "$data/sets/annevo.gff3" --gff "$data/sets/braker.gff3" \
+      mikado configure --gff "$mikado_gffs" \
         --reference "$data/genome.fa" --scoring "$scoring" "$work/mikado.yaml"
       ( cd "$work" && mikado prepare --json-conf mikado.yaml -p "$threads" )
       td=$(dirname "$(command -v mikado)")/../opt/transdecoder/util
@@ -107,11 +126,9 @@ EOF
         continue
       fi
       work="$out/pasa"; mkdir -p "$work"
-      python3 "$(dirname "$0")/prep_evm.py" --no-collapse \
-        --gff "helixer=$data/sets/helixer.gff3" --gff "annevo=$data/sets/annevo.gff3" \
-        --gff "braker=$data/sets/braker.gff3" --out "$work/combined.gff3"
-      awk '/^>/{print ">"$1; next} {print}' "$data/genome.fa" > "$work/genome.pasa.fa"
-      awk '/^>/{print ">"$1; next} {print}' "$data/transcripts.fa" > "$work/transcripts.pasa.fa"
+      python3 "$(dirname "$0")/prep_evm.py" --no-collapse "${gff_args[@]}" --out "$work/combined.gff3"
+      awk '/^>/{print ">" substr($1, 2); next} {print}' "$data/genome.fa" > "$work/genome.pasa.fa"
+      awk '/^>/{print ">" substr($1, 2); next} {print}' "$data/transcripts.fa" > "$work/transcripts.pasa.fa"
       cat > "$work/alignAssembly.config" <<EOF
 DATABASE=$work/pasa.sqlite
 validate_alignments_in_db.dbi:--MIN_PERCENT_ALIGNED=80

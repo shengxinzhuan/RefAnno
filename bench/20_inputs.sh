@@ -7,6 +7,7 @@
 #   HELIXER_BIN        Helixer.py（默认取 helixer 环境）
 #   HELIXER_MODEL      可选，--model-filepath
 #   ANNEVO_HOME        ANNEVO 源码目录（含 annotation.py 与 saved_model/）
+#   ANNEVO_PYTHON      ANNEVO 用的 python（numpy>=2 的环境需要指向 numpy<2 的 venv）
 #   ANNEVO_MODEL       可选，默认按 ANNEVO_LINEAGE 取 saved_model/ANNEVO_<lineage>.pt
 #   ANNEVO_LINEAGE     默认 Magnoliopsida（ath/osa）；dme 用 Insecta
 #   BRAKER3_BIN        braker3 可执行文件（没有则跳过 braker）
@@ -37,7 +38,8 @@ if [ ! -f "$data/sets/annevo.gff3" ]; then
   annevo_home=${ANNEVO_HOME:-/public/home/senior007/biosoft/ANNEVO-2.3.3}
   lineage=${ANNEVO_LINEAGE:-Magnoliopsida}
   model=${ANNEVO_MODEL:-$annevo_home/saved_model/ANNEVO_${lineage}.pt}
-  ( cd "$annevo_home" && python annotation.py -g "$data/genome.fa" -m "$model" -l "$lineage" \
+  annevo_python=${ANNEVO_PYTHON:-python}
+  ( cd "$annevo_home" && "$annevo_python" annotation.py -g "$data/genome.fa" -m "$model" -l "$lineage" \
       -o "$data/sets/annevo.gff" -t "$threads" )
   mv "$data/sets/annevo.gff" "$data/sets/annevo.gff3"
   record "ANNEVO annotation.py -g genome.fa -m $model -l $lineage -o sets/annevo.gff3 -t $threads"
