@@ -78,6 +78,39 @@ class StrataLibTests(unittest.TestCase):
             self.assertEqual(loaded["agreement"], {"genesetA": "1"})
 
 
+class ReferencePrepTests(unittest.TestCase):
+    GFF = """##gff-version 3
+chr1\tsrc\tgene\t1\t2000\t.\t+\t.\tID=g1
+chr1\tsrc\tmRNA\t1\t1000\t.\t+\t.\tID=t1;Parent=g1
+chr1\tsrc\tCDS\t1\t300\t.\t+\t0\tID=c1;Parent=t1
+chr1\tsrc\tmRNA\t1\t2000\t.\t+\t.\tID=t2;Parent=g1
+chr1\tsrc\tCDS\t1\t900\t.\t+\t0\tID=c2;Parent=t2
+chr1\tsrc\tgene\t3001\t4000\t.\t-\t.\tID=g2
+chr1\tsrc\tmRNA\t3001\t4000\t.\t-\t.\tID=t3;Parent=g2
+chr1\tsrc\texon\t3001\t4000\t.\t-\t.\tID=e3;Parent=t3
+"""
+
+    def test_coding_and_collapsed(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            annotation = root / "annotation.gff3"
+            annotation.write_text(self.GFF)
+            subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "bench" / "prep_reference.py"),
+                            "--annotation", str(annotation), "--out-dir", str(root / "out")],
+                           check=True, capture_output=True)
+            coding = (root / "out" / "coding.gff3").read_text()
+            collapsed = (root / "out" / "coding.collapsed.gff3").read_text()
+        self.assertIn("ID=t1", coding)
+        self.assertIn("ID=t2", coding)
+        self.assertNotIn("ID=t3", coding)
+        self.assertIn("ID=t2", collapsed)
+        self.assertNotIn("ID=t1", collapsed)
+        self.assertNotIn("ID=g2", collapsed)
+        self.assertEqual(collapsed.count("\tgene\t"), 1)
+        self.assertEqual(collapsed.count("\tCDS\t"), 1)
+
+
 class AblationLibTests(unittest.TestCase):
     def build(self, root, name, final, weak, alt, exact, supported, weak_exact):
         variant = root / name

@@ -11,6 +11,7 @@
 | `prep_evm.py` | 把 de novo GFF3/GTF 整理成 EVM 输入：每基因保留最长 CDS 转录本、source 改为来源标签、ID 加前缀 | 已测，ath chr1 实际数据验证 |
 | `10_align.sh` | STAR 两遍比对 + minimap2 Iso-seq，参数与主 README 一致 | 模板，M0 在真实数据上验证 |
 | `subset_lib.py` / `15_subset.py` | 抽单染色体子集（基因组、注释、BAM），供竞品工具快速试跑 | 已测 |
+| `prep_reference.py` | 从参考注释生成 `coding.gff3` 与 `coding.collapsed.gff3`（每基因取 CDS 最长的转录本），供 40_metrics 比对；不喂给任何工具 | 已测，ath chr1 逐 ID 复现既有参考集（12,653 / 7,156）|
 | `20_inputs.sh` | 生成 helixer / annevo / braker / miniprot 四套输入 | 模板，三个 de novo 流程命令待 M0 固化 |
 | `30_run_tools.sh` | 运行 RefAnno / EVM / Mikado / PASA，命令与版本写入 `CMD.txt` | EVM 已在 ath chr1 验证；Mikado/PASA 命令见下方 M0 记录 |
 | `strata_lib.py` / `35_strata.py` | 给参考基因打标签：unique CDS 深度分箱、Iso-seq 支持、输入一致数、串联簇、是否可检验 | 已测 |
@@ -30,12 +31,14 @@
 
 ### 下载源
 
-NCBI 在国内常只有 20–30 KB/s，三个物种的基因组要下很久。`bench/config/*.json` 里每个文件都同时记录：
+`bench/config/*.json` 里每个文件都同时记录：
 
 - `url`：NCBI 原始地址（可复现的权威来源）；
 - `mirror_url`：NGDC GWH 镜像地址（`https://download.cncb.ac.cn/assembly/ncbi/...`），实测约 150–250 KB/s。
 
 `00_fetch.py --mirror auto`（默认）优先走镜像，镜像失败自动回退 NCBI；`--mirror source` 强制 NCBI；`--mirror ngdc` 强制镜像（缺失时直接报错）。无论走哪个源，`fetch_manifest.json` 都会记录实际 URL、来源 URL、是否镜像和 sha256。镜像路径由 GWH 基因组页解析得到（ath genomeId 1329/19057，osa 18706/18015，dme 14236/14245），换版本时按同样方式更新。
+
+2026-11-29 对公共读段（SRA）做过区间测速：NCBI ≈ 24 KB/s、ENA `ftp.sra.ebi.ac.uk` ≈ 13–20 KB/s、AWS S3 `sra-pub-run-odp` ≈ 7 KB/s，只有 NGDC GWH 能到 ~190 KB/s，但 GWH 只存基因组装配、不存 SRA 读段。按这个速率 10 GB 读段要 5–10 天，所以 RNA-seq / Iso-seq 不能靠现网现下；`00_fetch.py` 只负责基因组/注释/蛋白这类小文件。
 
 ## 运行
 
@@ -98,12 +101,13 @@ python bench/76_ablation_validate_table.py ablation    # → ablation/ablation_v
 - **PASA 的 FASTA 头不能二次加 `>`**：用 awk 简化头部时写成 `print ">"$1` 会把 `>NC_...` 变成 `>>NC_...`，gmap 于是把整个转录本集当成一条序列，stage1 只验证 1 条、stage2 输出 0 字节。正确写法是 `print ">" substr($1,2)`（已在 `30_run_tools.sh` 修正并重跑）。
 - **消融矩阵（wcyl，6 变体）**：baseline final 30,807 / weak 123 / 备选 847，Iso-seq exact 0.599、支持率 0.807；`keep-locus-conflicts` 涨到 57,601 个基因但 exact 只有 0.336（过滤器主要在丢"有覆盖、结构错"的重复座位）；`no-family-rescue` 只把 weak 从 123 清零；`no-splice-scores` 影响 47 个基因；`rank-by-source-weight` 基因 -435、备选转录本 +177。`refanno validate` 对每个变体都可独立复算，不需要参考注释。汇总脚本补齐为 `76_ablation_validate_table.py`（读 `summary.json` + `validate/validation_summary.json`，输出 `ablation_validation.tsv`，含相对 baseline 的差值与 final 规模变化），六变体复算数字与手工统计一致。
 - **三套真实输入下的 chr1 对比**（TAIR10.1 chr1 为参考，指标为 外显子 Sen/Prec）：Helixer 78.5/76.9、Mikado 78.0/76.8、PASA 79.0/70.8（转录本 9,102、位点 7,073）、EVM 63.7/69.8、RefAnno 62.3/68.4（6,821 基因）。RefAnno 在没有转录组时低于最强单套输入：`unique_no_evidence` 丢掉 3,041 条单套注释、代表选择被 `protein_coverage` 主导（6,499/6,821），这是"纯蛋白证据"场景的已知边界，论文里单独成节；有 RNA 证据时（wcyl）才体现增益。详见 `tmpdir/refanno_paper_plan/细则_T1-T10.md` 第四批。
+- **`20_inputs.sh` 可按需选集**：`INPUT_SETS=helixer,miniprot` 可跳过不存在的流程（osa 没有 ANNEVO 单子叶模型，`saved_model/` 只有 Magnoliopsida 等 6 个模型）；`HELIXER_EXTRA` 透传手动模型需要的 `--subsequence-length 21384`。
 - **`30_run_tools.sh` 改为动态输入集**：只统计实际存在的 `sets/{helixer,annevo,braker,miniprot}.gff3`，至少两套才跑；RefAnno 一律用 `python RefAnno.py`（`REFANNO_PYTHON` 可覆盖）而不是 PATH 里可能过期的 `refanno` 入口；Mikado `configure --gff` 只接受**逗号分隔的一个参数**，不能重复 `--gff`；EVM 的 gene predictions 只取 de novo 集合，miniprot 只作蛋白比对。
 
 ## M0 待办
 
 - [x] 装 EVM / Mikado / PASA（bioconda），在 ath 单条染色体跑通
-- [ ] 填 SRA run（ath/osa/dme 二代 ≥2 组织、Iso-seq），确认 reads 数与组织
+- [ ] 填 SRA run（ath/osa/dme 二代 ≥2 组织、Iso-seq），确认 reads 数与组织。**阻塞于网络**：见"下载源"实测速率，10 GB 级读段集按现速需 5–10 天；候选集已筛出（ath：短读 PRJNA997595/PRJNA850034 等 ≥20M read pairs、1.5–2.8 GB/run；Iso-seq SRR10736514 3.1 GB、PRJDB12660 WT 两个 run），待定"整跑 / 截断 FASTA 随机子采样（chr1 基准够用）/ 外部高速通道"三条路线之一
 - [x] dme 近缘蛋白（D. simulans Prin_Dsim_3.1, GCF_016746395.2）
 - [x] 用真实三套 de novo 输入（ANNEVO/Helixer/miniprot）重跑 EVM/Mikado/PASA
 - [x] PASA `-A` 多来源合并写法在真实输入上复验（`prep_evm.py --no-collapse` 拼三套）

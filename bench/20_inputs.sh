@@ -6,35 +6,41 @@
 # 依赖的环境变量：
 #   HELIXER_BIN        Helixer.py（默认取 helixer 环境）
 #   HELIXER_MODEL      可选，--model-filepath
+#   HELIXER_EXTRA      可选，追加给 Helixer.py 的参数（手动模型需 --subsequence-length 21384）
 #   ANNEVO_HOME        ANNEVO 源码目录（含 annotation.py 与 saved_model/）
 #   ANNEVO_PYTHON      ANNEVO 用的 python（numpy>=2 的环境需要指向 numpy<2 的 venv）
 #   ANNEVO_MODEL       可选，默认按 ANNEVO_LINEAGE 取 saved_model/ANNEVO_<lineage>.pt
 #   ANNEVO_LINEAGE     默认 Magnoliopsida（ath/osa）；dme 用 Insecta
 #   BRAKER3_BIN        braker3 可执行文件（没有则跳过 braker）
+#   INPUT_SETS        可选，逗号分隔要生成的集合（默认 helixer,annevo,braker,miniprot）。
+#                     例如 osa 没有 ANNEVO 单子叶模型时用 INPUT_SETS=helixer,miniprot。
 set -euo pipefail
 data=${1:?data dir}
 threads=${2:-16}
 mkdir -p "$data/sets" "$data/logs"
 record() { echo "$(date -u +%FT%TZ) $*" >> "$data/sets/CMD.txt"; }
+sets=${INPUT_SETS:-helixer,annevo,braker,miniprot}
+want() { case ",$sets," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
 # --- miniprot（近缘蛋白） ---
-if [ ! -f "$data/sets/miniprot.gff3" ]; then
+if want miniprot && [ ! -f "$data/sets/miniprot.gff3" ]; then
   miniprot -t "$threads" --gff --outn=1 "$data/genome.fa" "$data/relative.proteins.faa" > "$data/sets/miniprot.gff3"
   record "miniprot $(miniprot --version 2>&1 | head -1) -t $threads --gff --outn=1 genome.fa relative.proteins.faa"
 fi
 
 # --- Helixer ---
-if [ ! -f "$data/sets/helixer.gff3" ]; then
+if want helixer && [ ! -f "$data/sets/helixer.gff3" ]; then
   helixer_bin=${HELIXER_BIN:-/public/home/senior007/miniconda3/envs/helixer/bin/Helixer.py}
   extra=()
   [ -n "${HELIXER_MODEL:-}" ] && extra+=(--model-filepath "$HELIXER_MODEL")
+  [ -n "${HELIXER_EXTRA:-}" ] && extra+=($HELIXER_EXTRA)  # 手动模型通常还要 --subsequence-length 21384
   "$helixer_bin" --lineage "${HELIXER_LINEAGE:-land_plant}" \
     --fasta-path "$data/genome.fa" --gff-output-path "$data/sets/helixer.gff3" "${extra[@]}"
   record "Helixer $(python3 -c 'import helixer; print(helixer.__version__)' 2>/dev/null || echo unknown) --lineage ${HELIXER_LINEAGE:-land_plant} ${extra[*]:-} fasta-path=$data/genome.fa"
 fi
 
 # --- ANNEVO ---
-if [ ! -f "$data/sets/annevo.gff3" ]; then
+if want annevo && [ ! -f "$data/sets/annevo.gff3" ]; then
   annevo_home=${ANNEVO_HOME:-/public/home/senior007/biosoft/ANNEVO-2.3.3}
   lineage=${ANNEVO_LINEAGE:-Magnoliopsida}
   model=${ANNEVO_MODEL:-$annevo_home/saved_model/ANNEVO_${lineage}.pt}
@@ -46,7 +52,7 @@ if [ ! -f "$data/sets/annevo.gff3" ]; then
 fi
 
 # --- BRAKER3 ---
-if [ ! -f "$data/sets/braker.gff3" ]; then
+if want braker && [ ! -f "$data/sets/braker.gff3" ]; then
   if [ -n "${BRAKER3_BIN:-}" ]; then
     "$BRAKER3_BIN" --genome="$data/genome.fa" --bam=$(ls "$data"/bam/*.bam | grep -v '\.iso\.bam$' | tr '\n' ',' | sed 's/,$//') \
       --prot_seq="$data/relative.proteins.faa" --threads="$threads" --gff3 --workingdir="$data/braker3"
