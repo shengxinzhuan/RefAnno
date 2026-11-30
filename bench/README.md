@@ -104,6 +104,10 @@ python bench/76_ablation_validate_table.py ablation    # → ablation/ablation_v
 - **`20_inputs.sh` 可按需选集**：`INPUT_SETS=helixer,miniprot` 可跳过不存在的流程（osa 没有 ANNEVO 单子叶模型，`saved_model/` 只有 Magnoliopsida 等 6 个模型）；`HELIXER_EXTRA` 透传手动模型需要的 `--subsequence-length 21384`。
 - **`30_run_tools.sh` 改为动态输入集**：只统计实际存在的 `sets/{helixer,annevo,braker,miniprot}.gff3`，至少两套才跑；RefAnno 一律用 `python RefAnno.py`（`REFANNO_PYTHON` 可覆盖）而不是 PATH 里可能过期的 `refanno` 入口；Mikado `configure --gff` 只接受**逗号分隔的一个参数**，不能重复 `--gff`；EVM 的 gene predictions 只取 de novo 集合，miniprot 只作蛋白比对。
 
+## M2 记录（匹配统计修正，2026-11-30）
+
+- **`matching.py` 合并统计的 bug**：`gene_relations` 里"参考基因终点早于预测起点"的分支写成了 `if end < blocks[0][0] or blocks_cover(...)`，于是预测基因会把 k-mer 窗口内所有**上游**参考基因也算作"被覆盖"。窗口通常很短，小基因组上看不出来；换到基因稀疏、存在长参考基因的物种后，单个工具会报出与自身基因数同量级的 merge，明显不合理。修成先 `continue` 再判覆盖，merge 数回到个位数到十几。该统计只影响 merges/splits 两列，基因/转录本/外显子/内含子指标不受影响。回归测试 `tests/test_matching.py::GeneRelationTests`（构造一个长参考基因把上游基因拉进窗口，修前失败、修后通过）。
+
 ## M0 待办
 
 - [x] 装 EVM / Mikado / PASA（bioconda），在 ath 单条染色体跑通
