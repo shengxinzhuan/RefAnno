@@ -16,6 +16,7 @@
 #                     例如 osa 没有 ANNEVO 单子叶模型时用 INPUT_SETS=helixer,miniprot。
 set -euo pipefail
 data=${1:?data dir}
+data=$(cd "$data" && pwd)  # ANNEVO 会 cd 到源码目录，相对路径会失效
 threads=${2:-16}
 mkdir -p "$data/sets" "$data/logs"
 record() { echo "$(date -u +%FT%TZ) $*" >> "$data/sets/CMD.txt"; }

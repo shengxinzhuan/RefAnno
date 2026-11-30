@@ -142,7 +142,9 @@ def gene_relations(predicted_genes, reference_genes):
         lo = bisect.bisect_left(starts, blocks[0][0] - max_span)
         hi = bisect.bisect_right(starts, blocks[-1][1])
         for start, end, ref_gene in items[lo:hi]:
-            if end < blocks[0][0] or blocks_cover(blocks, reference_blocks[ref_gene]):
+            if end < blocks[0][0]:
+                continue
+            if blocks_cover(blocks, reference_blocks[ref_gene]):
                 covered_by[gene].append(ref_gene)
     covering = defaultdict(list)
     for gene, ref_genes in covered_by.items():

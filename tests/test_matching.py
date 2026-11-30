@@ -11,6 +11,18 @@ def model(gene, cds, strand="+", chrom="chr1", set_name="pred", tx=None):
     return item
 
 
+class GeneRelationTests(unittest.TestCase):
+    def test_upstream_reference_gene_is_not_counted_as_merged(self):
+        # R3 很长，把 R1 拉进 k-mer 窗口；旧实现会把上游的 R1 也算成"被覆盖"
+        reference = [model("R1", [(1, 1000)], set_name="ref"), model("R2", [(3001, 4000)], set_name="ref"),
+                      model("R3", [(1, 3500)], set_name="ref")]
+        predicted = [model("P", [(1100, 3000)])]
+        result = match_annotation(predicted, reference)
+        self.assertEqual(result["gene"]["merges"], 0)
+        by_gene = {row["gene_id"]: row for row in result["per_predicted_gene"]}
+        self.assertEqual(by_gene["P"]["merged_reference_genes"], [])
+
+
 class TranscriptStatusTests(unittest.TestCase):
     def test_multi_exon_exact_contained_and_mismatch(self):
         reference = model("R", [(1001, 2000), (3001, 4000), (5001, 6000)])
