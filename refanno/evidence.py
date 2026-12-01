@@ -106,6 +106,11 @@ def parse_gff(path, set_name):
 class SJIndex:
     def __init__(self):
         self.data = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+        # (chrom, start, end) -> 提供支持的 BAM 位掩码；只记录“有没有”
+        self.sources = defaultdict(int)
+        # (chrom, start, end) -> [该 junction 在每个 BAM 上的 unique 读数]
+        self.unique_by_bam = {}
+        self.n_bams = 0
 
     def load(self, path):
         with open(path) as handle:
@@ -119,10 +124,32 @@ class SJIndex:
                 dest[0] += int(fields[6])
                 dest[1] += int(fields[7])
 
-    def add(self, chrom, intron, strand, unique=0, multi=0):
+    def add(self, chrom, intron, strand, unique=0, multi=0, bam_index=None):
         dest = self.data[chrom][(intron[0], intron[1], strand)]
         dest[0] += unique
         dest[1] += multi
+        if bam_index is not None:
+            self.sources[(chrom, intron[0], intron[1])] |= 1 << bam_index
+            key = (chrom, intron[0], intron[1])
+            counts = self.unique_by_bam.get(key)
+            if counts is None:
+                counts = self.unique_by_bam[key] = []
+            if len(counts) <= bam_index:
+                counts.extend([0] * (bam_index + 1 - len(counts)))
+            counts[bam_index] += unique
+            if bam_index >= self.n_bams:
+                self.n_bams = bam_index + 1
+
+    def bam_counts(self, model, intron):
+        """每个 BAM（按输入顺序）在该 junction 上的 unique 读段数。"""
+        counts = self.unique_by_bam.get((model.chrom, intron[0], intron[1]), [])
+        return counts + [0] * (self.n_bams - len(counts))
+
+    def bam_mask(self, model, intron):
+        mask = 0
+        for strand in (model.strand, "."):
+            mask |= self.sources.get((model.chrom, intron[0], intron[1]), 0)
+        return mask
 
     def get(self, model, intron):
         found = [0, 0]
@@ -138,11 +165,12 @@ def load_bam_junctions(paths, genome, sj, depth=None, min_mapq=10, min_anchor=8)
     stats = []
     if not paths:
         return stats
+    sj.n_bams = max(sj.n_bams, len(paths))
     try:
         import pysam
     except ImportError as exc:
         raise RuntimeError("读取 BAM 需要 pysam：conda install -c bioconda pysam") from exc
-    for path in paths:
+    for index, path in enumerate(paths):
         counts = {"path": os.path.abspath(path), "reads": 0, "mapq_pass": 0, "spliced_reads": 0}
         stats.append(counts)
         with pysam.AlignmentFile(path, "rb") as bam:
@@ -175,7 +203,8 @@ def load_bam_junctions(paths, genome, sj, depth=None, min_mapq=10, min_anchor=8)
                             strand = genome.splice_strand(read.reference_name, [intron]) or xs
                             if strand not in {"+", "-"}:
                                 strand = "."
-                            sj.add(read.reference_name, intron, strand, multi=int(multi), unique=int(not multi))
+                            sj.add(read.reference_name, intron, strand, multi=int(multi), unique=int(not multi),
+                                   bam_index=index)
                             pending = None
                     elif op == 2:
                         ref += length
@@ -337,17 +366,21 @@ class IsoIndex:
         return [c for c in values[lo:hi] if c.end >= start]
 
     def exact_support(self, model, min_coverage):
+        return len(self.supporting_chains(model, min_coverage))
+
+    def supporting_chains(self, model, min_coverage):
+        """与模型外显子链精确一致的 Iso-seq 分子（按覆盖度阈值过滤）。"""
         if not model.cds:
-            return 0
-        count = 0
+            return []
         target = model.cds_introns
         cds_span = (model.cds[0][0], model.cds[-1][1])
+        out = []
         for chain in self.overlapping(model.chrom, *cds_span):
             if chain.strand != model.strand or chain.introns != target:
                 continue
             if blocks_coverage(chain.exons, model.cds) >= min_coverage * model.cds_len:
-                count += 1
-        return count
+                out.append(chain)
+        return out
 
     def junction_support(self, model, intron):
         return self.junctions.get((model.chrom, model.strand, intron), 0)
@@ -383,7 +416,8 @@ def load_bed12(path):
             exons = [(chrom_start + off + 1, chrom_start + off + size)
                      for size, off in zip(sizes, offsets) if size > 0]
             if exons:
-                chains.append(IsoChain(p[3], p[0], p[5], sorted(exons), int(p[4])))
+                chains.append(IsoChain(p[3], p[0], p[5], sorted(exons), int(p[4]),
+                                       source=os.path.basename(path)))
     return chains
 
 
@@ -439,7 +473,8 @@ def load_iso_bam(path, genome, min_mapq=10, min_anchor=20):
                     except KeyError:
                         strand = ""
             if strand in {"+", "-"}:
-                chains.append(IsoChain(read.query_name, read.reference_name, strand, exons, read.mapping_quality))
+                chains.append(IsoChain(read.query_name, read.reference_name, strand, exons, read.mapping_quality,
+                                       source=os.path.basename(path)))
     return chains
 
 
@@ -453,6 +488,7 @@ class DepthIndex:
         self.index = None
         self.results = {}
         self.cache = {}
+        self.detail_cache = {}
         for model in models:
             for start, end in model.cds:
                 self.add_block(model.chrom, start, end)
@@ -502,7 +538,8 @@ class DepthIndex:
 
     def finalize(self):
         for key, (unique, multi) in self.blocks.items():
-            self.results[key] = (summarize_depth(unique), summarize_depth(multi))
+            self.results[key] = (summarize_depth(unique), summarize_depth(multi),
+                                 summarize_combined(unique, multi))
         self.blocks = {}
 
     def get(self, model):
@@ -525,13 +562,56 @@ class DepthIndex:
         self.cache[key] = result
         return result
 
+    def get_detail(self, model):
+        """CDS 单碱基深度质量；未建索引或没有 BAM 时返回 None。"""
+        if not self.bams:
+            return None
+        key = (model.chrom, tuple(model.cds))
+        if key in self.detail_cache:
+            return self.detail_cache[key]
+        minimum = None
+        zero_bases = 0
+        for start, end in model.cds:
+            result = self.results.get((model.chrom, start, end))
+            if result is None:
+                zero_bases += end - start + 1
+                minimum = 0
+                continue
+            step_min, step_zero = result[2]
+            zero_bases += step_zero
+            minimum = step_min if minimum is None else min(minimum, step_min)
+        scale = max(model.cds_len, 1)
+        detail = {"min_depth": minimum or 0, "zero_bases": zero_bases,
+                  "low_depth_fraction": zero_bases / scale}
+        self.detail_cache[key] = detail
+        return detail
+
 
 def summarize_depth(diff):
     current = 0
     covered = 0
     total = 0
+    minimum = None
+    zero = 0
     for value in diff[:-1]:
         current += value
         total += current
         covered += current > 0
-    return covered, total
+        zero += current == 0
+        minimum = current if minimum is None else min(minimum, current)
+    return covered, total, minimum or 0, zero
+
+
+def summarize_combined(unique, multi):
+    """唯一 + 多重比对的单碱基深度最小值与零覆盖碱基数。"""
+    current_unique = 0
+    current_multi = 0
+    minimum = None
+    zero = 0
+    for left, right in zip(unique[:-1], multi[:-1]):
+        current_unique += left
+        current_multi += right
+        depth = current_unique + current_multi
+        zero += depth == 0
+        minimum = depth if minimum is None else min(minimum, depth)
+    return minimum or 0, zero

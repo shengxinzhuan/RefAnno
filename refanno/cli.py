@@ -192,7 +192,7 @@ def run(argv=None):
             attach_isoforms(winners, sj, iso, genome, args)
     with timed(phases, "output"):
         summary = write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
-                                bam_stats=bam_stats, protein_evidence=protein_evidence)
+                                bam_stats=bam_stats, protein_evidence=protein_evidence, depth=depth)
     write_run_manifest(args, argv, started, summary, bam_stats, phases=phases)
     print(json.dumps(summary, ensure_ascii=False), flush=True)
     print(f"输出目录：{args.outdir}", flush=True)

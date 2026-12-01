@@ -166,6 +166,7 @@ class IsoChain:
     strand: str
     exons: list
     mapq: int = 60
+    source: str = ""
 
     @property
     def introns(self):

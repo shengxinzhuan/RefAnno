@@ -222,7 +222,7 @@ duplicate_size=3
 
 ## 二代深度
 
-RefAnno 对每个二代 BAM 顺序扫描一遍，在同一趟里提取 junction 并按 CDS 块累计深度，不按基因做随机查询，因此在大基因组和深度较高的 BAM 上耗时与 BAM 总大小成正比，而不随模型数量倍增。整链 CDS 平均深度只计一次，避免多内含子模型重复获得深度奖励。深度用于代表选择，不与蛋白支持混合成一个保留总分。unique/multi 深度和 junction 分开统计，多重比对证据不会伪装成某个拷贝的精确支持。
+RefAnno 对每个二代 BAM 顺序扫描一遍，在同一趟里提取 junction 并按 CDS 块累计深度，不按基因做随机查询，因此在大基因组和深度较高的 BAM 上耗时与 BAM 总大小成正比，而不随模型数量倍增。扫描时同时保留每个 junction 在各 BAM 内的 unique 读数，输出阶段据此判断一条结构是否被同一样本完整支持（`n_bams_full_intron` / `n_bams_partial_intron`）。整链 CDS 平均深度只计一次，避免多内含子模型重复获得深度奖励。深度用于代表选择，不与蛋白支持混合成一个保留总分。unique/multi 深度和 junction 分开统计，多重比对证据不会伪装成某个拷贝的精确支持。
 
 **`--bam` 只应提供 RNA-seq 比对。** Hi-C、ATAC、基因组重测序等数据的覆盖度不是表达信号，却会被当作 CDS 深度参与裁决，使单外显子模型被误判为有 RNA 支持。RefAnno 在扫描时统计每个 BAM 的比对数和含剪接 reads 数并写入 `run_manifest.json`；若一个 BAM 的剪接 reads 比例低于 1%，会在运行时给出警告。
 
@@ -397,7 +397,7 @@ refanno/
 bench/                 基准评测脚本（数据下载、比对、输入集、指标、分层、消融、敏感度）
 ```
 
-`RefAnno.py` 是源码兼容入口；安装后的 `refanno`、`refanno-validate`、`refanno-calibrate` 和 `python -m refanno` 使用同一套实现。输出摘要有独立的 `output_schema_version`（当前 1.3），报告列由端到端测试固定。
+`RefAnno.py` 是源码兼容入口；安装后的 `refanno`、`refanno-validate`、`refanno-calibrate` 和 `python -m refanno` 使用同一套实现。输出摘要有独立的 `output_schema_version`（当前 1.4），报告列由端到端测试固定。
 
 开发模式安装和测试：
 
@@ -406,7 +406,7 @@ python -m pip install --no-deps -e .
 python -m unittest discover -v
 ```
 
-测试共 56 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致；`test_golden.py` 把默认运行的 17 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
+测试共 63 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
 
 ## 输出
 
@@ -417,7 +417,8 @@ python -m unittest discover -v
 | `weak.gff3` | 弱支持基因：`family_indirect`、`annotation_only`、`untested` 且非共识；属性与 final 相同但明确隔离，不建议直接进入下游分析 |
 | `weak.proteins.faa` | 弱支持层转录本的蛋白 |
 | `decision_report.tsv` | 结构状态、证据等级、ORF 状态、保留原因、代表依据、各类证据指标、同链来源模型 |
-| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持；覆盖保留与淘汰的全部模型 |
+| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持、逐 BAM 内含子支持、CDS 最小深度与零覆盖比例；覆盖保留与淘汰的全部模型 |
+| `evidence_sources.tsv` | 证据来源长表：一行一个 `(transcript, source_type, source_name)`，可直接回答某条输出转录本由哪些 GFF 集合、BAM、Iso-seq、蛋白和序列校验支持，以及各自的精确程度 |
 | `feature_counts.tsv` | 提交级分类计数（基因/转录本两档），与 `summary.json` 的对应键由单测锁定一致 |
 | `decision_events.tsv` | 每个输入模型的去向：主代表、替代转录本或淘汰，以及原因和相关模型 |
 | `junction_evidence.tsv` | 逐 junction 的 unique/multi reads、Iso-seq 分子、motif 和支持状态 |
@@ -475,7 +476,17 @@ python -m unittest discover -v
 
 ### 证据档案与提交级计数
 
-`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
+`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。`n_bams_full_intron` 是全部 CDS 内含子都在该 BAM 内达到 `--min-sj` unique reads 的 BAM 数，`n_bams_partial_intron` 是至少支持一个 CDS 内含子的 BAM 数：前者回答"这条结构是否被同一样本完整支持"，后者回答"是否有样本支持其局部"。`cds_min_depth` 是最弱 CDS 碱基的深度（unique + 多重比对合计，未覆盖记 0），`cds_low_depth_fraction` 是深度为 0 的 CDS 碱基比例，用来区分"整体够深但局部塌陷"。没有 `--bam` 时深度两列为 `.`，逐 BAM 两列为 0；单外显子基因没有内含子，逐 BAM 两列同样为 0；`--sj` 预计算的 junction 文件没有 BAM 归属，不计入。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
+
+`evidence_sources.tsv` 是长表，一行一个 `(transcript_id, source_type, source_name)`，只覆盖实际写入 `final.gff3` / `weak.gff3` 的转录本（dropped 模型看 `evidence_profile.tsv`）。`source_type` 取 `gff` / `bam` / `isoseq` / `protein` / `splice`：
+
+- `gff`：`source_name` 是 `--set` 的集合名，`precise_junctions` 是该集合模型与最终模型一致的 junction 数，`coverage` 是该集合模型 CDS 被最终模型覆盖的比例；
+- `bam`：`source_name` 是 BAM 文件名，`precise_junctions` 是该 BAM 中至少有 1 条剪接读段覆盖的 junction 数，`full_intron_support=1` 表示全部 CDS 内含子都有该 BAM 的读段。当前只记录来源位掩码，不记录每个 BAM 的读段计数，因此这里不套用 `--min-sj` 阈值；每 BAM 的读段计数与 `--sj` 预计算 junction 文件的归因留待后续版本；
+- `isoseq`：`source_name` 是 BAM/BED12 文件名，`molecules` 是精确支持该链的分子数，`precise_junctions` 等于该转录本的内含子总数，`full_intron_support` 恒为 1；
+- `protein`：`source_name` 是 miniprot target，`identity` 与 `coverage` 给出同源支持强度，junction 相关列记 `.`；
+- `splice`：`source_name` 是 `minisplice` 或 `splice-scores`，`precise_junctions` 是两端剪接位点分数都达阈值的 junction 数。
+
+没有某类证据时不会出现对应行；无法从现有结构可靠还原的字段统一写 `.`，不用推断值填充。
 
 `feature_counts.tsv` 是提交级验收口径，一行一个指标，只统计保留的转录本（不含 dropped）。`genes_total`、`genes_final`、`genes_weak`、`transcripts_total` 等与 `summary.json` 同义键完全相等，由 `tests/test_evidence_profile.py` 锁定，避免两套统计漂移。
 

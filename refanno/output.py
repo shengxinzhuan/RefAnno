@@ -6,7 +6,7 @@ from collections import Counter
 
 from . import OUTPUT_SCHEMA_VERSION, __version__
 from .adjudication import chain_groups, cluster_loci, detect_duplicate_clusters
-from .models import ORF_LABELS, attr_text, natural_key, overlap, translate
+from .models import ORF_LABELS, attr_text, blocks_coverage, natural_key, overlap, translate
 
 
 def utr_segments(exons, cds, strand):
@@ -783,13 +783,31 @@ def gff_qualifiers(model, support):
     return items
 
 
+def bam_intron_support(sj, model, min_sj):
+    """各 BAM 对该模型 CDS 内含子的支持：返回 (全部内含子达标, 至少一个达标)。"""
+    if sj is None or getattr(sj, "n_bams", 0) == 0:
+        return (0, 0)
+    introns = model.cds_introns
+    if not introns:
+        return (0, 0)
+    hits = [0] * sj.n_bams
+    for intron in introns:
+        for index, count in enumerate(sj.bam_counts(model, intron)):
+            if count >= min_sj:
+                hits[index] += 1
+    total = len(introns)
+    return (sum(1 for hit in hits if hit == total), sum(1 for hit in hits if hit))
+
+
 PROFILE_FIELDS = ["transcript_id", "gene_id", "locus_id", "decision_bucket", "conflict_role",
                   "conflict_gene_id", "gene_biotype", "partial", "pseudo",
                   "noncanonical_junctions", "noncanonical_fraction",
-                  "min_junction_unique", "min_junction_multi"]
+                  "min_junction_unique", "min_junction_multi",
+                  "n_bams_full_intron", "n_bams_partial_intron",
+                  "cds_min_depth", "cds_low_depth_fraction"]
 
 
-def profile_row(model, record, tier, support, locus_map):
+def profile_row(model, record, tier, support, locus_map, depth_detail=None, bam_support=(0, 0)):
     introns = model.junctions_total
     noncanonical = introns - model.canonical_junctions
     biotype = gene_biotype(model)
@@ -803,6 +821,10 @@ def profile_row(model, record, tier, support, locus_map):
         "noncanonical_fraction": f"{noncanonical / introns:.3f}" if introns else "0.000",
         "min_junction_unique": "." if support is None else support[0],
         "min_junction_multi": "." if support is None else support[1],
+        "n_bams_full_intron": bam_support[0],
+        "n_bams_partial_intron": bam_support[1],
+        "cds_min_depth": "." if depth_detail is None else depth_detail["min_depth"],
+        "cds_low_depth_fraction": "." if depth_detail is None else f"{depth_detail['low_depth_fraction']:.3f}",
         "key": model.key,
     }
 
@@ -830,6 +852,63 @@ def write_evidence_profile(outdir, rows, roles):
         for row in rows:
             role, counterpart = roles.get(row["key"], (".", "."))
             writer.writerow({**row, "conflict_role": role, "conflict_gene_id": counterpart})
+
+
+SOURCE_FIELDS = ["transcript_id", "locus_id", "source_type", "source_name", "identity", "coverage",
+                 "precise_junctions", "full_intron_support", "molecules"]
+
+
+def evidence_source_rows(model, transcript_id, locus_id, group, sj, iso, args):
+    """一行一条 (transcript, source_type, source_name)；无法可靠还原的字段写 `.`。"""
+    rows = []
+    introns = model.cds_introns
+    scale = max(model.cds_len, 1)
+    matched = {}
+    for member in group:
+        precise = len(set(member.cds_introns) & set(introns))
+        coverage = blocks_coverage(member.cds, model.cds) / scale
+        current = matched.get(member.set_name)
+        if current is None or (precise, coverage) > current:
+            matched[member.set_name] = (precise, coverage)
+    for name in sorted(matched):
+        precise, coverage = matched[name]
+        rows.append({"transcript_id": transcript_id, "locus_id": locus_id, "source_type": "gff",
+                     "source_name": name, "identity": ".", "coverage": f"{coverage:.3f}",
+                     "precise_junctions": precise, "full_intron_support": ".", "molecules": "."})
+    for index, path in enumerate(getattr(args, "bam", ())):
+        if introns:
+            precise = sum((sj.bam_mask(model, intron) >> index) & 1 for intron in introns)
+            full = int(precise == len(introns))
+        else:
+            precise, full = 0, 0
+        rows.append({"transcript_id": transcript_id, "locus_id": locus_id, "source_type": "bam",
+                     "source_name": os.path.basename(path), "identity": ".", "coverage": ".",
+                     "precise_junctions": precise, "full_intron_support": full, "molecules": "."})
+    chains = iso.supporting_chains(model, getattr(args, "min_cds_coverage", 0.9)) if iso is not None else []
+    molecules = Counter(chain.source or "isoseq" for chain in chains)
+    for name in sorted(molecules):
+        rows.append({"transcript_id": transcript_id, "locus_id": locus_id, "source_type": "isoseq",
+                     "source_name": name, "identity": ".", "coverage": ".",
+                     "precise_junctions": model.junctions_total, "full_intron_support": 1,
+                     "molecules": molecules[name]})
+    if model.protein_target:
+        rows.append({"transcript_id": transcript_id, "locus_id": locus_id, "source_type": "protein",
+                     "source_name": model.protein_target, "identity": f"{model.protein_identity:.3f}",
+                     "coverage": f"{model.protein_coverage:.3f}", "precise_junctions": ".",
+                     "full_intron_support": ".", "molecules": "."})
+    if introns and model.splice_min_score is not None:
+        name = "minisplice" if getattr(args, "minisplice", None) else "splice-scores"
+        rows.append({"transcript_id": transcript_id, "locus_id": locus_id, "source_type": "splice",
+                     "source_name": name, "identity": ".", "coverage": ".",
+                     "precise_junctions": model.splice_supported, "full_intron_support": ".", "molecules": "."})
+    return rows
+
+
+def write_evidence_sources(outdir, rows):
+    with open(os.path.join(outdir, "evidence_sources.tsv"), "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=SOURCE_FIELDS, delimiter="\t", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 FEATURE_METRICS = ["genes_total", "genes_final", "genes_weak", "genes_complete_cds",
@@ -881,7 +960,7 @@ def write_feature_counts(outdir, winners, duplicate_info, summary):
 
 
 def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
-                  bam_stats=None, protein_evidence=None):
+                  bam_stats=None, protein_evidence=None, depth=None):
     winners.sort(key=lambda w: (natural_key(w["model"].chrom), w["model"].cds[0][0],
                                 w["model"].cds[-1][1], w["model"].strand, w["model"].key))
     duplicate_info = detect_duplicate_clusters([w["model"] for w in winners], args)
@@ -892,6 +971,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
     os.makedirs(args.outdir, exist_ok=True)
     locus_map = locus_labels(cluster_loci(models))
     profile_rows = []
+    source_rows = []
     with open(os.path.join(args.outdir, "final.gff3"), "w") as gff, \
             open(os.path.join(args.outdir, "final.proteins.faa"), "w") as proteins, \
             open(os.path.join(args.outdir, "weak.gff3"), "w") as weak_gff, \
@@ -957,7 +1037,12 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 "reason": winner["reason"], "selection": winner["selection"],
                 "evidence_class": winner["evidence_class"],
             }
-            profile_rows.append(profile_row(model, records[model.key], tier, support, locus_map))
+            profile_rows.append(profile_row(model, records[model.key], tier, support, locus_map,
+                                            depth.get_detail(model) if depth is not None else None,
+                                            bam_intron_support(sj, model, args.min_sj)))
+            source_rows.extend(evidence_source_rows(model, records[model.key]["transcript_id"],
+                                                    locus_map.get(model.key, "."), winner["group"],
+                                                    sj, iso, args))
             writer.writerow({"gene_id": gene_id, "transcript_id": f"{gene_id}-T1", "role": "primary",
                              "chrom": model.chrom, "start": model.exons[0][0], "end": model.exons[-1][1],
                              "strand": model.strand, "source_model": model.source_model,
@@ -998,7 +1083,12 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                     "evidence_class": "isoseq_exact", "related_model": model.key,
                 }
                 profile_rows.append(profile_row(alternative, records[alternative.key], tier,
-                                                junction_support(sj, alternative), locus_map))
+                                                junction_support(sj, alternative), locus_map,
+                                                depth.get_detail(alternative) if depth is not None else None,
+                                                bam_intron_support(sj, alternative, args.min_sj)))
+                source_rows.extend(evidence_source_rows(alternative, records[alternative.key]["transcript_id"],
+                                                        locus_map.get(model.key, "."), [alternative],
+                                                        sj, iso, args))
                 writer.writerow({"gene_id": gene_id, "transcript_id": f"{gene_id}-T{rank}", "role": "alternative",
                                  "chrom": alternative.chrom, "start": alternative.exons[0][0],
                                  "end": alternative.exons[-1][1], "strand": alternative.strand,
@@ -1043,7 +1133,9 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 "reason": reason, "selection": "not_selected", "evidence_class": "not_retained",
             }
             profile_rows.append(profile_row(model, records[model.key], "dropped",
-                                            junction_support(sj, model), locus_map))
+                                            junction_support(sj, model), locus_map,
+                                            depth.get_detail(model) if depth is not None else None,
+                                            bam_intron_support(sj, model, args.min_sj)))
             attrs0 = [("ID", gid), ("source_model", model.source_model), ("reason", reason)]
             out.write(model_row(model, "gene", model.exons[0][0], model.exons[-1][1], attrs0) + "\n")
             txid = gid + "-T1"
@@ -1055,6 +1147,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 out.write(model_row(model, "CDS", start, end, [("ID", f"{txid}.CDS.{i}"), ("Parent", txid)]) + "\n")
 
     write_evidence_profile(args.outdir, profile_rows, conflict_roles(relations, records))
+    write_evidence_sources(args.outdir, source_rows)
     write_curation_tracks(args.outdir, winners, records)
     write_decision_evidence(args.outdir, models, records, relations, sj, iso, genome, args)
     qc = write_review_qc(args.outdir, winners, models, records, relations, genome, args,

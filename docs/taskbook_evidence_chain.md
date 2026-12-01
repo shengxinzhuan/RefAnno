@@ -56,7 +56,7 @@ RefAnno 在**裁决**上已经比 EGAPx 严格（结构优先、家族救援、f
 | E2 分类计数 | P0 | `feature_counts.tsv` | E1 | 与 `summary.json` 交叉一致的不变量全部成立 |
 | E3 证据来源矩阵 | P1 | `evidence_sources.tsv` | E1 | 任取一个 final 基因，仅凭该文件可回答"凭什么" |
 | E4 GFF 质量属性 | P0 | `--gff-qualifiers` 开关 | E1 | 开关关闭时输出与基线逐字节一致 |
-| E5 逐 BAM junction | P1 | `evidence_profile.tsv` 三列 | E1 | 双 BAM 数据上计数正确；运行时间增幅 <10% |
+| E5 逐 BAM junction | P1 | `evidence_profile.tsv` 两列 | E1 | 双 BAM 数据上计数正确；运行时间增幅 <10% |
 | E6 深度质量 | P1 | `evidence_profile.tsv` 两列 | E1 | 与 `samtools depth` 抽查 10 个基因一致 |
 | E7 融合/嵌合候选 | P2 | `evidence_profile.tsv` 两列 + QC 节 | E1, E5 | 体育种真实数据抽查 20 例，人工判读精确率 >50% |
 
@@ -163,7 +163,14 @@ transcript_id  locus_id  source_type  source_name  identity  coverage
 | `protein` | 蛋白 target ID | `identity`、`coverage`、`full_intron_support` 不适用记 `.` |
 | `splice` | `minisplice` | `precise_junctions` = 序列校验通过的内含子数 |
 
-验收口径：对 `final.gff3` 里任意一个基因，只打开这一张表，能回答"哪几条证据、各自到什么程度"。
+验收口径：对 `final.gff3` 里任意一个基因，只打开这一张表，能回答"哪几条证据、各自到什么程度"。表只覆盖实际写入 `final.gff3` / `weak.gff3` 的转录本；dropped 模型仍只在 `evidence_profile.tsv` 中记录。
+
+实现说明（M2 落地）：
+
+- `bam` 行依赖每 BAM 来源位掩码（`SJIndex.sources`）。位掩码只表示"该 BAM 是否有剪接读段覆盖该 junction"，因此 `precise_junctions` 不套 `--min-sj` 阈值；E5 在其旁边另行累计每 BAM 的 unique 读数，写入 `evidence_profile.tsv` 的 `n_bams_full_intron` / `n_bams_partial_intron`；
+- `--sj` 预计算 junction 文件参与聚合计数，但没有 BAM 归属，不产生 `bam` 行；
+- `isoseq` 行按来源文件分组，`IsoChain.source` 在加载时记录 basename；
+- `splice` 行的 `precise_junctions` 取 `model.splice_supported`（donor 与 acceptor 分数都达阈值的内含子数）。
 
 风险：现有 `SJIndex` 不记录来源 BAM（E5 才加），`ProteinIndex` 只保留最佳命中。**如果某个字段无法从现有结构可靠还原，宁可整列留空并在 README 注明，也不要用推断值填充**——这是本任务唯一允许降级的地方。
 
@@ -186,22 +193,26 @@ transcript_id  locus_id  source_type  source_name  identity  coverage
 
 改 `SJIndex`（`refanno/evidence.py:106`）：junction 键不变，新增 `self.sources: dict[key, int]` 存 BAM 索引位掩码；`load_bam_junctions()` 传入 `bam_index`。`SJIndex.get()` 行为与返回完全不变。
 
+**状态（M3）**：已实现。`SJIndex.add(..., bam_index=)` 把 unique 读数累计到 `unique_by_bam[(chrom, start, end)]` 的列表（按 BAM 输入顺序，缺失 BAM 补 0），`load_bam_junctions()` 先把 `n_bams` 设为输入 BAM 数；`bam_counts()` 返回逐 BAM 计数，`output.bam_intron_support()` 按 `--min-sj` 汇总为两列。没有 `--bam` 或单外显子模型两列均为 0，`--sj` 预计算文件没有 BAM 归属、不计入。单元测试锁定计数口径、缺 BAM 补 0 与阈值边界。
+
+验收（ath chr1，2 个 BAM，40,321 个 junction）：完整流程 8:09 wall、峰值 RSS 594.4 MB（1.3.0 同数据基线 527.6 MB；增量含 E6/E3/E5 合计，逐 junction 列表本身约 10 MB）；单次 `add` 的计数开销约 0.42 µs，按 3,534 万次剪接读段调用估算约 15 s（约 3%），满足 <10%。抽查 10 条转录本（覆盖两列 `(2,2)`、`(1,2)`、`(1,1)`、`(0,0)` 四种情形），用 `samtools view` 独立解析 CIGAR 重算，10/10 一致；其余输出与 M2 逐字节相同。
+
 计算口径：
 
 - `n_bams_full_intron`：该模型的**全部** CDS 内含子在该 BAM 内 unique reads ≥ `--min-sj`；
 - `n_bams_partial_intron`：至少一个内含子达标；
 - 单外显子基因两列均为 0（无内含子），文档写明。
 
-内存评估：人类基因组的 junction 约 3–8×10⁵，位掩码是 Python int，8 个 BAM 也只有约 30 MB 量级，可接受。实现后跑一次 ath 实测 RSS，计入 `run_manifest.json` 的 `resources`。
+内存评估：位掩码是 Python int，8 个 BAM 也只有约 30 MB 量级。逐 BAM 计数为每个实际出现的 junction 保存一个长度等于 BAM 数的小列表（小整数复用，不额外分配大对象），`8×10⁵` junction × 8 BAM 的列表本身约 60–80 MB，加上 junction 键与字典开销约 150–200 MB；ath chr1 实测峰值 RSS 见下。实现后跑一次 ath 实测 RSS，计入 `run_manifest.json` 的 `resources`；若未来 BAM 数继续增加，可把列表换成 `array('H')` 或恢复为 opt-in。
 
 ### E6 深度质量
 
 `summarize_depth()`（`evidence.py:529`）内部扩展返回值，新增：
 
-- `min_depth`：覆盖区间内单碱基最小深度；
+- `min_depth`：覆盖区间内单碱基最小深度（unique + 多重比对合计）；
 - `zero_bases`：深度为 0 的碱基数。
 
-`DepthIndex.get()` 的对外 4 元组**保持不变**（评估阶段依赖它），新增 `get_detail(model)` 供输出阶段调用。未覆盖碱基明确按 0 计，写进 README。
+`DepthIndex.get()` 的对外 4 元组**保持不变**（评估阶段依赖它），新增 `get_detail(model)` 供输出阶段调用。`evidence_profile.tsv` 追加 `cds_min_depth`（整数）与 `cds_low_depth_fraction`（3 位小数）两列，位置在 `min_junction_multi` 之后。未覆盖碱基明确按 0 计，写进 README；没有 `--bam` 时两列写 `.`。
 
 验收：构造含已知深度台阶的合成 BAM，单测断言；再用 `samtools depth -a` 在真实数据上抽查 10 个基因，容差 0。
 
@@ -221,7 +232,7 @@ transcript_id  locus_id  source_type  source_name  identity  coverage
 | M1 账本 | 1 | E1、E2、E4 | golden 15 文件不变；`python -m unittest discover -v` 全绿 |
 | M2 证据链 | 2 | E6、E3 | 真实 ath 数据产出四张新表，可 join |
 | M3 逐样本 | 3 | E5 | 双 BAM 计数人工核对 10 例无误；RSS 增幅 <15% |
-| M4 重复区 | 4 | E7 + README + schema 1.4 | 20 例人工判读完成；README 输出表、QC 报告新节同步 |
+| M4 重复区 | 4 | E7 + README + QC 报告新节 | 20 例人工判读完成；README 输出表、QC 报告新节同步（schema 1.4 已在 M2 随 E1–E4 合入升级） |
 
 Go/No-Go：M2 结束时 E3 若无法可靠还原来源（只能靠推断），缩为"每模型一行 + 来源聚合"，不硬凑长表；M3 结束若 RSS 增幅 >30%，E5 改为 `--per-bam-support` opt-in 开关。
 

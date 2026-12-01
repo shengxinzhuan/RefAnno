@@ -54,7 +54,7 @@ class WorkflowTests(unittest.TestCase):
         with (outdir / "summary.json").open() as handle:
             summary = json.load(handle)
         self.assertEqual(summary["refanno_version"], "1.3.0")
-        self.assertEqual(summary["output_schema_version"], "1.3")
+        self.assertEqual(summary["output_schema_version"], "1.4")
         return rows, summary
 
     def read_tsv(self, path):
@@ -65,7 +65,7 @@ class WorkflowTests(unittest.TestCase):
         manifest = json.loads((outdir / "run_manifest.json").read_text())
         self.assertEqual(manifest["status"], "completed")
         self.assertEqual(manifest["refanno_version"], "1.3.0")
-        self.assertEqual(manifest["output_schema_version"], "1.3")
+        self.assertEqual(manifest["output_schema_version"], "1.4")
         self.assertTrue(manifest["inputs"])
         self.assertTrue(all(len(record["sha256"]) == 64 for record in manifest["inputs"]))
         for record in manifest["inputs"]:
@@ -295,6 +295,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(depth.get(both), (0.75, 0.75, 0.5, 0.5))
         self.assertEqual(depth.get(shared), (1.0, 1.0, 0.5, 0.5))
         self.assertEqual(depth.get(tail), (0.1, 0.1, 0.0, 0.0))
+        self.assertEqual(depth.get_detail(both),
+                         {"min_depth": 0, "zero_bases": 50, "low_depth_fraction": 0.25})
+        self.assertEqual(depth.get_detail(shared),
+                         {"min_depth": 1, "zero_bases": 0, "low_depth_fraction": 0.0})
+        self.assertEqual(depth.get_detail(tail),
+                         {"min_depth": 0, "zero_bases": 90, "low_depth_fraction": 0.9})
         self.assertEqual(dict(sj.data["chr1"]), {(351, 450, "."): [1, 0]})
 
         flat = str(self.root / "hic.bam")

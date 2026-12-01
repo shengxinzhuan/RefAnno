@@ -12,6 +12,7 @@ STABLE_FILES = [
     "review.gff3", "conflicting_models.gff3", "gene_confidence.bed", "curation_sites.bed",
     "supporting_junctions.bed", "decision_events.tsv", "junction_evidence.tsv", "changes.tsv",
     "family_rescues.tsv", "input_fates.tsv", "evidence_profile.tsv", "feature_counts.tsv",
+    "evidence_sources.tsv",
 ]
 SCENARIOS = {
     "multiexon": (build_multiexon, ["--isoseq", "{root}/iso.bed12", "--utr-consensus"]),
