@@ -130,6 +130,9 @@ class Model:
     protein_identity: float = 0.0
     protein_query_coverage: float = 0.0
     protein_target: str = ""
+    fusion_candidate: bool = False
+    chimera_candidate: bool = False
+    chimera_note: str = ""
     output_id: str = ""
     utr_note: str = ""
     review: list = field(default_factory=list)

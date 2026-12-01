@@ -225,6 +225,14 @@ transcript_id  locus_id  source_type  source_name  identity  coverage
 
 上线前必须做人工抽查：ath 全基因组标记结果取前 20 例逐个看 IGV，精确率 >50% 才允许进 QC 报告正文，否则降级为附录统计。**任何情况下不在 v1 删除模型。**
 
+**状态（M4）**：已实现为 `refanno/chimera.py`，`annotate_chimera()` 在输出阶段就地写 `Model` 字段，不参与裁决。
+
+- tandem：候选成员要求同链、CDS 与模型有实际重叠、长度比 ≤ `--tandem-cds-ratio`，且成员自身被模型覆盖不超过 80%（整条同源模型不能充当半段来源）；两个成员互不重叠。
+- paralog：`ProteinIndex.overlapping_hits()` 取同链、CDS 有重叠且 identity ≥ `--min-protein-identity` 的命中；**任一单一命中覆盖模型 CDS ≥80% 时不标记**（结构可由单条蛋白解释）；前后两段各被不同 target 覆盖 ≥80%，或同一 target 两次不连续命中且合计覆盖模型 ≥80%。
+- 两列写入 `evidence_profile.tsv`（`tandem_fusion_candidate`、`paralog_chimera_candidate`），`chimera_note` 记录切分位置与成员/蛋白；QC 第 10 节呈现保留/淘汰计数与保留基因明细。只标记，任何情况下不删除模型。
+
+验收（ath chr1，30,468 个输入模型）：全部模型 fusion 353 例、chimera 152 例；保留转录本 fusion 8 例、chimera 26 例。取保留候选前 20 例逐条核对（坐标、断点 junction reads、两段蛋白/成员覆盖）：20/20 满足规则；其中 **12 例断点 junction 无 reads 支持（< `--min-sj`），属于明确的错拼/重组候选**，8 例断点有 4–251 条 reads 支持（可能是真实融合转录本或多结构域基因，仍需 IGV 判读）。按"断点是否被转录本跨越"的更严格口径，明确成立 12/20（60%），超过 50% 门槛，因此保留在 QC 正文；未使用图形界面 IGV，判读依据为坐标与 reads/junction 证据。整条流程 6:26 wall / 峰值 RSS 599.4 MB，与 E5 运行（8:09 / 594.4 MB）在正常波动范围内，E7 未引入可测量开销；其余输出与基线逐字节相同。
+
 ## 6. 里程碑
 
 | 里程碑 | 周 | 内容 | 出口条件 |

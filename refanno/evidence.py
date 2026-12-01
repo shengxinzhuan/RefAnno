@@ -278,6 +278,23 @@ class ProteinIndex:
                 best = candidate
         return best
 
+    def overlapping_hits(self, model, min_identity=0.0):
+        """与模型同一链、CDS 有实际重叠的全部蛋白命中（用于融合/嵌合判读）。"""
+        values = self.by_chrom.get(model.chrom, [])
+        starts = self.starts.get(model.chrom, [])
+        lo = bisect.bisect_left(starts, model.cds[0][0] - self.max_span)
+        hi = bisect.bisect_right(starts, model.cds[-1][1])
+        hits = []
+        for hit in values[lo:hi]:
+            if hit.strand != model.strand or not hit.cds or hit.identity < min_identity:
+                continue
+            if hit.end < model.cds[0][0]:
+                continue
+            if blocks_coverage(hit.cds, model.cds) == 0:
+                continue
+            hits.append(hit)
+        return hits
+
 
 def load_protein_lengths(path):
     lengths = {}

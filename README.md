@@ -406,7 +406,7 @@ python -m pip install --no-deps -e .
 python -m unittest discover -v
 ```
 
-测试共 63 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
+测试共 71 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_chimera.py` 覆盖串联融合与旁系嵌合的正反例（重叠成员、全长同源蛋白、同一 target 两次命中）；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
 
 ## 输出
 
@@ -417,7 +417,7 @@ python -m unittest discover -v
 | `weak.gff3` | 弱支持基因：`family_indirect`、`annotation_only`、`untested` 且非共识；属性与 final 相同但明确隔离，不建议直接进入下游分析 |
 | `weak.proteins.faa` | 弱支持层转录本的蛋白 |
 | `decision_report.tsv` | 结构状态、证据等级、ORF 状态、保留原因、代表依据、各类证据指标、同链来源模型 |
-| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持、逐 BAM 内含子支持、CDS 最小深度与零覆盖比例；覆盖保留与淘汰的全部模型 |
+| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持、逐 BAM 内含子支持、CDS 最小深度与零覆盖比例、融合/嵌合候选标记；覆盖保留与淘汰的全部模型 |
 | `evidence_sources.tsv` | 证据来源长表：一行一个 `(transcript, source_type, source_name)`，可直接回答某条输出转录本由哪些 GFF 集合、BAM、Iso-seq、蛋白和序列校验支持，以及各自的精确程度 |
 | `feature_counts.tsv` | 提交级分类计数（基因/转录本两档），与 `summary.json` 的对应键由单测锁定一致 |
 | `decision_events.tsv` | 每个输入模型的去向：主代表、替代转录本或淘汰，以及原因和相关模型 |
@@ -431,7 +431,7 @@ python -m unittest discover -v
 | `conflicting_models.gff3` | 同座位冲突中被淘汰的模型及其获胜基因 |
 | `dropped.gff3` | 其余未保留模型及原因 |
 | `input_fates.tsv` | 每套输入的模型数、完整 CDS 数、结构支持数和最终去向 |
-| `qc_report.html` | 离线 QC 报告：运行概览、证据等级与保留原因分布、输入集合命运、最终基因集结构、逐 BAM 与 junction 统计、Iso-seq/蛋白证据分布、重复家族与救援、复查优先级 Top 50 |
+| `qc_report.html` | 离线 QC 报告：运行概览、证据等级与保留原因分布、输入集合命运、最终基因集结构、逐 BAM 与 junction 统计、Iso-seq/蛋白证据分布、重复家族与救援、复查优先级 Top 50、融合/嵌合候选 |
 | `summary.json` | 软件与输出格式版本，以及基因、转录本、结构状态、修订和证据等级统计 |
 | `run_manifest.json` | 命令、参数、运行环境版本、起止时间、分阶段耗时（`phases_seconds`）、峰值内存与 CPU（`resources`）、输入输出文件大小与 SHA256；每个 BAM 另记录比对数、MAPQ 通过数和含剪接 reads 数 |
 | `miniprot.cache.json` | 蛋白比对缓存指纹，输入或参数改变时自动失效 |
@@ -472,11 +472,11 @@ python -m unittest discover -v
 
 推荐的 IGV 复查方式是同时载入 `final.gff3`、`review.gff3` 和 `supporting_junctions.bed`：`final.gff3` 查看保留结果，`review.gff3` 高亮需要复核的模型，`supporting_junctions.bed` 直接对照 BAM 中的剪接位点。发现可疑基因后，再到 `decision_report.tsv` 查看该基因的证据指标和 `review` 标签，在 `decision_events.tsv` 追溯同座位被淘汰的模型，在 `junction_evidence.tsv` 查看逐 junction 的 reads 支持。`family_indirect` 的基因可沿 `family_rescues.tsv` 找到提供证据的 donor 模型。
 
-`qc_report.html` 不依赖外部资源，可直接用浏览器打开。报告分九节：运行概览；证据链（证据等级、保留原因、主代表依据、结构状态分布，证据等级 × 单外显子交叉表，final/weak 分层 × 证据等级，可选的 minisplice 序列校验小节）；输入集合命运（保留率、final/weak 贡献、淘汰原因分布、集合间一致链矩阵）；最终基因集的外显子数/CDS 长度/转录本数分布；RNA 证据（逐 BAM 统计并对剪接率异常的 BAM 给出警告、主代表 junction 支持与弱支持 junction 列表、CDS 深度与覆盖度分箱及二维交叉）；Iso-seq 证据（含 UTR 修订的长度变化分布）；蛋白同源证据（一致性分布，并在命中高度一致时提示自我确认风险）；重复与基因家族（含家族救援明细）；复查优先级（review 标记计数与按风险分排序的 Top 50 基因）。基因数量和 BUSCO 不能单独证明结构正确，QC 报告因此以证据等级分布、复查清单和结构变更为主线，而不是只给一个通过比例。
+`qc_report.html` 不依赖外部资源，可直接用浏览器打开。报告分十节：运行概览；证据链（证据等级、保留原因、主代表依据、结构状态分布，证据等级 × 单外显子交叉表，final/weak 分层 × 证据等级，可选的 minisplice 序列校验小节）；输入集合命运（保留率、final/weak 贡献、淘汰原因分布、集合间一致链矩阵）；最终基因集的外显子数/CDS 长度/转录本数分布；RNA 证据（逐 BAM 统计并对剪接率异常的 BAM 给出警告、主代表 junction 支持与弱支持 junction 列表、CDS 深度与覆盖度分箱及二维交叉）；Iso-seq 证据（含 UTR 修订的长度变化分布）；蛋白同源证据（一致性分布，并在命中高度一致时提示自我确认风险）；重复与基因家族（含家族救援明细）；复查优先级（review 标记计数与按风险分排序的 Top 50 基因）；融合/嵌合候选（两类标记的保留与淘汰计数、保留基因中的候选明细）。基因数量和 BUSCO 不能单独证明结构正确，QC 报告因此以证据等级分布、复查清单和结构变更为主线，而不是只给一个通过比例。
 
 ### 证据档案与提交级计数
 
-`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。`n_bams_full_intron` 是全部 CDS 内含子都在该 BAM 内达到 `--min-sj` unique reads 的 BAM 数，`n_bams_partial_intron` 是至少支持一个 CDS 内含子的 BAM 数：前者回答"这条结构是否被同一样本完整支持"，后者回答"是否有样本支持其局部"。`cds_min_depth` 是最弱 CDS 碱基的深度（unique + 多重比对合计，未覆盖记 0），`cds_low_depth_fraction` 是深度为 0 的 CDS 碱基比例，用来区分"整体够深但局部塌陷"。没有 `--bam` 时深度两列为 `.`，逐 BAM 两列为 0；单外显子基因没有内含子，逐 BAM 两列同样为 0；`--sj` 预计算的 junction 文件没有 BAM 归属，不计入。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
+`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。`n_bams_full_intron` 是全部 CDS 内含子都在该 BAM 内达到 `--min-sj` unique reads 的 BAM 数，`n_bams_partial_intron` 是至少支持一个 CDS 内含子的 BAM 数：前者回答"这条结构是否被同一样本完整支持"，后者回答"是否有样本支持其局部"。`cds_min_depth` 是最弱 CDS 碱基的深度（unique + 多重比对合计，未覆盖记 0），`cds_low_depth_fraction` 是深度为 0 的 CDS 碱基比例，用来区分"整体够深但局部塌陷"。没有 `--bam` 时深度两列为 `.`，逐 BAM 两列为 0；单外显子基因没有内含子，逐 BAM 两列同样为 0；`--sj` 预计算的 junction 文件没有 BAM 归属，不计入。`tandem_fusion_candidate` 与 `paralog_chimera_candidate` 只标记、不参与裁决、不删除模型：前者表示模型 CDS 可在某个内含子处切成两段，两段分别被同一串联邻域内两个互不重叠的模型覆盖 ≥80%；后者表示前后段分别被不同蛋白 target 覆盖 ≥80%（或同一 target 在模型内两次不连续命中），且没有任何单一 target 已覆盖模型 ≥80%（否则结构可由单条蛋白解释，不视为嵌合）。两者都是复查线索，不是判定结论。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
 
 `evidence_sources.tsv` 是长表，一行一个 `(transcript_id, source_type, source_name)`，只覆盖实际写入 `final.gff3` / `weak.gff3` 的转录本（dropped 模型看 `evidence_profile.tsv`）。`source_type` 取 `gff` / `bam` / `isoseq` / `protein` / `splice`：
 

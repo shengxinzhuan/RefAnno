@@ -6,6 +6,7 @@ from collections import Counter
 
 from . import OUTPUT_SCHEMA_VERSION, __version__
 from .adjudication import chain_groups, cluster_loci, detect_duplicate_clusters
+from .chimera import annotate_chimera
 from .models import ORF_LABELS, attr_text, blocks_coverage, natural_key, overlap, translate
 
 
@@ -604,6 +605,44 @@ def write_review_qc(outdir, winners, models, records, relations, genome, args,
         + _table(["Score", "Gene", "Source model", "Evidence class", "Reason", "Flags", "Exons",
                   "Depth", "Coverage", "Junctions", "Protein id", "Protein cov"], risk_table, limit=50))
 
+    retained_models = []
+    for winner in winners:
+        retained_models.append(winner["model"])
+        retained_models.extend(model for model, _support in winner.get("alternatives", []))
+    retained_keys = {model.key for model in retained_models}
+    flagged_all = [model for model in models
+                   if getattr(model, "fusion_candidate", False) or getattr(model, "chimera_candidate", False)]
+    fusion_kept = sum(model.fusion_candidate for model in retained_models)
+    chimera_kept = sum(model.chimera_candidate for model in retained_models)
+    both_kept = sum(model.fusion_candidate and model.chimera_candidate for model in retained_models)
+    fusion_dropped = sum(model.fusion_candidate and model.key not in retained_keys for model in flagged_all)
+    chimera_dropped = sum(model.chimera_candidate and model.key not in retained_keys for model in flagged_all)
+    chimera_counts = [("Tandem-fusion candidates (retained)", fusion_kept),
+                      ("Paralog-chimera candidates (retained)", chimera_kept),
+                      ("Both flags (retained)", both_kept),
+                      ("Tandem-fusion candidates (dropped models)", fusion_dropped),
+                      ("Paralog-chimera candidates (dropped models)", chimera_dropped)]
+    chimera_rows = []
+    for winner in winners:
+        for model in [winner["model"]] + [alt for alt, _support in winner.get("alternatives", [])]:
+            if not (model.fusion_candidate or model.chimera_candidate):
+                continue
+            record = records.get(model.key, {})
+            flags = "+".join(name for name, active in
+                             (("fusion", model.fusion_candidate), ("chimera", model.chimera_candidate)) if active)
+            chimera_rows.append((f"<b>{_h(record.get('gene_id', ''))}</b>", _h(flags),
+                                 _h(model.source_model), _h(model.chimera_note)))
+    chimera_html = ("<p class='dim'>只标记，不删除模型，也不改变裁决。tandem-fusion 指同一串联邻域内两个互不重叠的"
+                    "模型分别覆盖本模型 CDS 的前后两段；paralog-chimera 指前后段指向不同蛋白 target，或同一 target "
+                    "在模型内两次不连续命中，且没有单一 target 已覆盖模型 ≥80%。上线前需人工判读，"
+                    "精确率不足 >50% 时仅作为附录统计。</p>"
+                    + "<table>" + "".join(f"<tr><th>{_h(k)}</th><td class='num'>{v:,}</td></tr>"
+                                          for k, v in chimera_counts) + "</table>")
+    if chimera_rows:
+        chimera_html += ("<h3>10.1 保留基因中的候选</h3>"
+                         + _table(["Gene", "Flags", "Source model", "Evidence"], chimera_rows, limit=50))
+    sections.append("<h2>10. 融合/嵌合候选</h2>" + chimera_html)
+
     document = f"""<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><title>RefAnno QC report</title>
 <style>
@@ -804,7 +843,8 @@ PROFILE_FIELDS = ["transcript_id", "gene_id", "locus_id", "decision_bucket", "co
                   "noncanonical_junctions", "noncanonical_fraction",
                   "min_junction_unique", "min_junction_multi",
                   "n_bams_full_intron", "n_bams_partial_intron",
-                  "cds_min_depth", "cds_low_depth_fraction"]
+                  "cds_min_depth", "cds_low_depth_fraction",
+                  "tandem_fusion_candidate", "paralog_chimera_candidate"]
 
 
 def profile_row(model, record, tier, support, locus_map, depth_detail=None, bam_support=(0, 0)):
@@ -825,6 +865,8 @@ def profile_row(model, record, tier, support, locus_map, depth_detail=None, bam_
         "n_bams_partial_intron": bam_support[1],
         "cds_min_depth": "." if depth_detail is None else depth_detail["min_depth"],
         "cds_low_depth_fraction": "." if depth_detail is None else f"{depth_detail['low_depth_fraction']:.3f}",
+        "tandem_fusion_candidate": "true" if getattr(model, "fusion_candidate", False) else "false",
+        "paralog_chimera_candidate": "true" if getattr(model, "chimera_candidate", False) else "false",
         "key": model.key,
     }
 
@@ -964,6 +1006,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
     winners.sort(key=lambda w: (natural_key(w["model"].chrom), w["model"].cds[0][0],
                                 w["model"].cds[-1][1], w["model"].strand, w["model"].key))
     duplicate_info = detect_duplicate_clusters([w["model"] for w in winners], args)
+    annotate_chimera(models, protein_evidence, args)
     records = {}
     retained = set()
     transcript_count = 0

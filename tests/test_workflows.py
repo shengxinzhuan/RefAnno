@@ -133,6 +133,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("source_model=setA|protein.t1", review)
         self.assertNotIn("source_model=setA|short.t1", review)
         self.assertIn("RefAnno QC report", (outdir / "qc_report.html").read_text())
+        self.assertIn("10. 融合/嵌合候选", (outdir / "qc_report.html").read_text())
         confidence = [line.split("\t") for line in (outdir / "gene_confidence.bed").read_text().splitlines()
                       if not line.startswith("track")]
         self.assertEqual(len(confidence), 4)

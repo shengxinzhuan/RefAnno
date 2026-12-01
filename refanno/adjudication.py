@@ -270,7 +270,8 @@ def choose_representatives(loci, sj, iso, proteins, args, trusted, tandem_info):
     return winners, dropped, relations
 
 
-def detect_duplicate_clusters(models, args):
+def duplicate_groups(models, args):
+    """按相邻、相似、低互覆的规则把串联/重复模型分组。"""
     by_location = defaultdict(list)
     for model in models:
         by_location[(model.chrom, model.strand)].append(model)
@@ -298,9 +299,13 @@ def detect_duplicate_clusters(models, args):
             candidates.append(current)
     candidates.sort(key=lambda group: (natural_key(group[0].chrom), group[0].cds[0][0],
                                        group[0].strand, group[0].key))
+    return candidates
+
+
+def detect_duplicate_clusters(models, args):
     annotations = {}
     counters = Counter()
-    for group in candidates:
+    for group in duplicate_groups(models, args):
         kind = "tandem" if len(group) >= args.tandem_min_members else "duplicate"
         counters[kind] += 1
         cluster_id = f"{kind.upper()}{counters[kind]:06d}"
