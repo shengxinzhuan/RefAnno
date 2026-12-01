@@ -67,6 +67,8 @@ def parse_args(argv=None):
     parser.add_argument("--splice-scores", help="已有 minisplice 基因组分数 .tsv(.gz)，跳过训练与预测")
     parser.add_argument("--min-splice-score", type=float, default=2.0, help="剪接供体/受体位点通过校验的最低分数")
     parser.add_argument("--outdir", required=True)
+    parser.add_argument("--gff-qualifiers", action="store_true",
+                        help="在 final/weak GFF 基因行追加 biotype、pseudo、partial 与非经典剪接属性；默认关闭")
     parser.add_argument("--id-prefix", default="REFA")
     parser.add_argument("--max-isoforms", type=int, default=3, help="每基因总转录本上限，含主代表")
     parser.add_argument("--min-isoform-molecules", type=int, default=2)

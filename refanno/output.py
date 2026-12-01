@@ -735,6 +735,151 @@ def output_tier(winner):
     return "weak"
 
 
+def gene_biotype(model):
+    if model.orf_status in {"internal_stop", "frame_error"}:
+        return "pseudogene"
+    if model.orf_status == "no_start_no_stop":
+        return "unknown"
+    return "protein_coding"
+
+
+def is_partial(model):
+    return model.orf_status in {"no_start", "no_stop"}
+
+
+def locus_labels(loci):
+    entries = []
+    for group in loci:
+        chrom = group[0].chrom
+        start = min(model.cds[0][0] for model in group)
+        entries.append(((natural_key(chrom), start, group[0].strand, min(m.key for m in group)), group))
+    entries.sort(key=lambda item: item[0])
+    labels = {}
+    for index, (_, group) in enumerate(entries, 1):
+        for model in group:
+            labels[model.key] = f"L{index:06d}"
+    return labels
+
+
+def junction_support(sj, model):
+    introns = model.cds_introns
+    if not introns:
+        return None
+    values = [sj.get(model, intron) for intron in introns]
+    return min(value[0] for value in values), min(value[1] for value in values)
+
+
+def gff_qualifiers(model, support):
+    biotype = gene_biotype(model)
+    items = [("biotype", biotype)]
+    if biotype == "pseudogene":
+        items.append(("pseudo", "true"))
+    if is_partial(model):
+        items.append(("partial", "true"))
+    if model.junctions_total:
+        items.append(("noncanonical_junctions", model.junctions_total - model.canonical_junctions))
+        if support is not None:
+            items.append(("min_junction_support", support[0]))
+    return items
+
+
+PROFILE_FIELDS = ["transcript_id", "gene_id", "locus_id", "decision_bucket", "conflict_role",
+                  "conflict_gene_id", "gene_biotype", "partial", "pseudo",
+                  "noncanonical_junctions", "noncanonical_fraction",
+                  "min_junction_unique", "min_junction_multi"]
+
+
+def profile_row(model, record, tier, support, locus_map):
+    introns = model.junctions_total
+    noncanonical = introns - model.canonical_junctions
+    biotype = gene_biotype(model)
+    return {
+        "transcript_id": record["transcript_id"], "gene_id": record["gene_id"],
+        "locus_id": locus_map.get(model.key, "."), "decision_bucket": tier,
+        "gene_biotype": biotype,
+        "partial": "true" if is_partial(model) else "false",
+        "pseudo": "true" if biotype == "pseudogene" else "false",
+        "noncanonical_junctions": noncanonical,
+        "noncanonical_fraction": f"{noncanonical / introns:.3f}" if introns else "0.000",
+        "min_junction_unique": "." if support is None else support[0],
+        "min_junction_multi": "." if support is None else support[1],
+        "key": model.key,
+    }
+
+
+def conflict_roles(relations, records):
+    loser_to_winner = {key: value["related_model"] for key, value in relations.items()
+                       if value.get("rule") == "locus_conflict"
+                       and records.get(key, {}).get("gene_id") != records.get(value["related_model"], {}).get("gene_id")}
+    winner_to_losers = {}
+    for loser, winner in loser_to_winner.items():
+        winner_to_losers.setdefault(winner, []).append(loser)
+    roles = {}
+    for loser, winner in loser_to_winner.items():
+        roles[loser] = ("loser", records.get(winner, {}).get("gene_id", "."))
+    for winner, losers in winner_to_losers.items():
+        first = min(losers, key=lambda key: records.get(key, {}).get("gene_id", key))
+        roles[winner] = ("winner", records.get(first, {}).get("gene_id", "."))
+    return roles
+
+
+def write_evidence_profile(outdir, rows, roles):
+    with open(os.path.join(outdir, "evidence_profile.tsv"), "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=PROFILE_FIELDS, delimiter="\t", extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            role, counterpart = roles.get(row["key"], (".", "."))
+            writer.writerow({**row, "conflict_role": role, "conflict_gene_id": counterpart})
+
+
+FEATURE_METRICS = ["genes_total", "genes_final", "genes_weak", "genes_complete_cds",
+                   "genes_partial", "genes_pseudogene", "genes_internal_stop", "genes_frame_error",
+                   "genes_no_start", "genes_no_stop", "genes_with_noncanonical_junction",
+                   "genes_all_junctions_supported", "genes_partial_structure", "genes_untested",
+                   "genes_tandem", "genes_duplicate", "genes_family_rescued",
+                   "transcripts_total", "transcripts_alternative", "transcripts_fully_supported",
+                   "transcripts_partial"]
+
+
+def write_feature_counts(outdir, winners, duplicate_info, summary):
+    models = [winner["model"] for winner in winners]
+    transcripts = models + [alternative for winner in winners for alternative, _ in winner["alternatives"]]
+    orf = Counter(model.orf_status for model in models)
+    counts = {
+        "genes_total": summary["genes"], "genes_final": summary["final_genes"],
+        "genes_weak": summary["weak_genes"],
+        "genes_complete_cds": sum(model.complete_cds for model in models),
+        "genes_partial": sum(is_partial(model) for model in models),
+        "genes_pseudogene": sum(gene_biotype(model) == "pseudogene" for model in models),
+        "genes_internal_stop": orf["internal_stop"], "genes_frame_error": orf["frame_error"],
+        "genes_no_start": orf["no_start"], "genes_no_stop": orf["no_stop"],
+        "genes_with_noncanonical_junction": sum(
+            model.junctions_total > model.canonical_junctions for model in models),
+        "genes_all_junctions_supported": sum(
+            model.junctions_total > 0 and model.junctions_supported == model.junctions_total
+            for model in models),
+        "genes_partial_structure": sum(model.structure_status == "partial" for model in models),
+        "genes_untested": sum(model.structure_status == "untested" for model in models),
+        "genes_tandem": sum(item["type"] == "tandem" for item in duplicate_info.values()),
+        "genes_duplicate": sum(item["type"] == "duplicate" for item in duplicate_info.values()),
+        "genes_family_rescued": sum(
+            winner["reason"] == "tandem_family_support" or winner["evidence_class"] == "family_indirect"
+            for winner in winners),
+        "transcripts_total": len(transcripts),
+        "transcripts_alternative": len(transcripts) - len(models),
+        "transcripts_fully_supported": sum(
+            model.junctions_total > 0 and model.junctions_supported == model.junctions_total
+            for model in transcripts),
+        "transcripts_partial": sum(
+            0 < model.junctions_supported < model.junctions_total for model in transcripts),
+    }
+    with open(os.path.join(outdir, "feature_counts.tsv"), "w", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(["metric", "value"])
+        for metric in FEATURE_METRICS:
+            writer.writerow([metric, counts[metric]])
+
+
 def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                   bam_stats=None, protein_evidence=None):
     winners.sort(key=lambda w: (natural_key(w["model"].chrom), w["model"].cds[0][0],
@@ -745,6 +890,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
     transcript_count = 0
     iso_loci = 0
     os.makedirs(args.outdir, exist_ok=True)
+    locus_map = locus_labels(cluster_loci(models))
+    profile_rows = []
     with open(os.path.join(args.outdir, "final.gff3"), "w") as gff, \
             open(os.path.join(args.outdir, "final.proteins.faa"), "w") as proteins, \
             open(os.path.join(args.outdir, "weak.gff3"), "w") as weak_gff, \
@@ -771,8 +918,10 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
             if alternatives:
                 iso_loci += 1
             tier = output_tier(winner)
+            support = junction_support(sj, model)
             out_gff, out_proteins = (gff, proteins) if tier == "final" else (weak_gff, weak_proteins)
-            gene_attrs = [("ID", gene_id), ("gene_biotype", "protein_coding"),
+            qualifiers = bool(getattr(args, "gff_qualifiers", False))
+            gene_attrs = [("ID", gene_id), ("gene_biotype", gene_biotype(model) if qualifiers else "protein_coding"),
                           ("support", "+".join(sorted(winner["sources"]))),
                           ("source_model", model.source_model), ("reason", winner["reason"]),
                           ("selection", winner["selection"]), ("structure_status", model.structure_status),
@@ -798,6 +947,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                    ("duplicate_size", duplicate["size"])])
             if model.review:
                 gene_attrs.append(("flag_review", ",".join(sorted(set(model.review)))))
+            if qualifiers:
+                gene_attrs.extend(gff_qualifiers(model, support))
             out_gff.write(model_row(model, "gene", model.exons[0][0], model.exons[-1][1], gene_attrs) + "\n")
             write_transcript(out_gff, out_proteins, model, gene_id, 1, genome, "primary", model.iso_support)
             transcript_count += 1
@@ -806,6 +957,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 "reason": winner["reason"], "selection": winner["selection"],
                 "evidence_class": winner["evidence_class"],
             }
+            profile_rows.append(profile_row(model, records[model.key], tier, support, locus_map))
             writer.writerow({"gene_id": gene_id, "transcript_id": f"{gene_id}-T1", "role": "primary",
                              "chrom": model.chrom, "start": model.exons[0][0], "end": model.exons[-1][1],
                              "strand": model.strand, "source_model": model.source_model,
@@ -845,6 +997,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                     "reason": "isoseq_exact_chain", "selection": "isoseq_chain_abundance",
                     "evidence_class": "isoseq_exact", "related_model": model.key,
                 }
+                profile_rows.append(profile_row(alternative, records[alternative.key], tier,
+                                                junction_support(sj, alternative), locus_map))
                 writer.writerow({"gene_id": gene_id, "transcript_id": f"{gene_id}-T{rank}", "role": "alternative",
                                  "chrom": alternative.chrom, "start": alternative.exons[0][0],
                                  "end": alternative.exons[-1][1], "strand": alternative.strand,
@@ -888,6 +1042,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 "gene_id": gid, "transcript_id": f"{gid}-T1", "outcome": "dropped",
                 "reason": reason, "selection": "not_selected", "evidence_class": "not_retained",
             }
+            profile_rows.append(profile_row(model, records[model.key], "dropped",
+                                            junction_support(sj, model), locus_map))
             attrs0 = [("ID", gid), ("source_model", model.source_model), ("reason", reason)]
             out.write(model_row(model, "gene", model.exons[0][0], model.exons[-1][1], attrs0) + "\n")
             txid = gid + "-T1"
@@ -898,6 +1054,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
             for i, (start, end) in enumerate(model.cds, 1):
                 out.write(model_row(model, "CDS", start, end, [("ID", f"{txid}.CDS.{i}"), ("Parent", txid)]) + "\n")
 
+    write_evidence_profile(args.outdir, profile_rows, conflict_roles(relations, records))
     write_curation_tracks(args.outdir, winners, records)
     write_decision_evidence(args.outdir, models, records, relations, sj, iso, genome, args)
     qc = write_review_qc(args.outdir, winners, models, records, relations, genome, args,
@@ -929,6 +1086,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
         "tandem_family_retained_genes": sum(w["reason"] == "tandem_family_support" for w in winners),
         "max_isoforms": args.max_isoforms,
     }
+    write_feature_counts(args.outdir, winners, duplicate_info, summary)
     with open(os.path.join(args.outdir, "summary.json"), "w") as out:
         json.dump(summary, out, ensure_ascii=False, indent=2)
         out.write("\n")

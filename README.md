@@ -357,6 +357,7 @@ samtools index -c isoseq.bam
 --max-isoforms 3            每基因总转录本上限，范围 1–3
 --id-prefix REFA            输出基因 ID 前缀
 --outdir DIR                输出目录，必需
+--gff-qualifiers            在 final/weak GFF 基因行追加 biotype、pseudo、partial 等质量属性
 --citation                  打印引用信息并退出
 ```
 
@@ -405,7 +406,7 @@ python -m pip install --no-deps -e .
 python -m unittest discover -v
 ```
 
-测试共 30 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_golden.py` 把默认运行的 15 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
+测试共 56 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致；`test_golden.py` 把默认运行的 17 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
 
 ## 输出
 
@@ -416,6 +417,8 @@ python -m unittest discover -v
 | `weak.gff3` | 弱支持基因：`family_indirect`、`annotation_only`、`untested` 且非共识；属性与 final 相同但明确隔离，不建议直接进入下游分析 |
 | `weak.proteins.faa` | 弱支持层转录本的蛋白 |
 | `decision_report.tsv` | 结构状态、证据等级、ORF 状态、保留原因、代表依据、各类证据指标、同链来源模型 |
+| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持；覆盖保留与淘汰的全部模型 |
+| `feature_counts.tsv` | 提交级分类计数（基因/转录本两档），与 `summary.json` 的对应键由单测锁定一致 |
 | `decision_events.tsv` | 每个输入模型的去向：主代表、替代转录本或淘汰，以及原因和相关模型 |
 | `junction_evidence.tsv` | 逐 junction 的 unique/multi reads、Iso-seq 分子、motif 和支持状态 |
 | `supporting_junctions.bed` | 最终主代表和替代转录本的支持 junction，可直接载入 IGV |
@@ -469,6 +472,14 @@ python -m unittest discover -v
 推荐的 IGV 复查方式是同时载入 `final.gff3`、`review.gff3` 和 `supporting_junctions.bed`：`final.gff3` 查看保留结果，`review.gff3` 高亮需要复核的模型，`supporting_junctions.bed` 直接对照 BAM 中的剪接位点。发现可疑基因后，再到 `decision_report.tsv` 查看该基因的证据指标和 `review` 标签，在 `decision_events.tsv` 追溯同座位被淘汰的模型，在 `junction_evidence.tsv` 查看逐 junction 的 reads 支持。`family_indirect` 的基因可沿 `family_rescues.tsv` 找到提供证据的 donor 模型。
 
 `qc_report.html` 不依赖外部资源，可直接用浏览器打开。报告分九节：运行概览；证据链（证据等级、保留原因、主代表依据、结构状态分布，证据等级 × 单外显子交叉表，final/weak 分层 × 证据等级，可选的 minisplice 序列校验小节）；输入集合命运（保留率、final/weak 贡献、淘汰原因分布、集合间一致链矩阵）；最终基因集的外显子数/CDS 长度/转录本数分布；RNA 证据（逐 BAM 统计并对剪接率异常的 BAM 给出警告、主代表 junction 支持与弱支持 junction 列表、CDS 深度与覆盖度分箱及二维交叉）；Iso-seq 证据（含 UTR 修订的长度变化分布）；蛋白同源证据（一致性分布，并在命中高度一致时提示自我确认风险）；重复与基因家族（含家族救援明细）；复查优先级（review 标记计数与按风险分排序的 Top 50 基因）。基因数量和 BUSCO 不能单独证明结构正确，QC 报告因此以证据等级分布、复查清单和结构变更为主线，而不是只给一个通过比例。
+
+### 证据档案与提交级计数
+
+`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
+
+`feature_counts.tsv` 是提交级验收口径，一行一个指标，只统计保留的转录本（不含 dropped）。`genes_total`、`genes_final`、`genes_weak`、`transcripts_total` 等与 `summary.json` 同义键完全相等，由 `tests/test_evidence_profile.py` 锁定，避免两套统计漂移。
+
+`--gff-qualifiers` 打开后，`final.gff3` / `weak.gff3` 的 gene 行会追加 `biotype`、`pseudo=true`、`partial=true`、`noncanonical_junctions=N`、`min_junction_support=N`，并把 `gene_biotype` 修正为真实分类；默认关闭时 GFF 与 1.3.0 逐字节一致。非经典剪接不复用 GFF3 的 `exception` 属性——该词在 GenBank 提交语境下专指测序/组装质量问题，混用会误导下游。
 
 ## 留出验证：`refanno validate`
 

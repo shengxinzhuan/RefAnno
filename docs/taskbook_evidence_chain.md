@@ -28,7 +28,7 @@ RefAnno 在**裁决**上已经比 EGAPx 严格（结构优先、家族救援、f
 
 | 编号 | 约束 |
 |---|---|
-| C1 | 默认输出逐字节不变：`tests/golden.py::STABLE_FILES` 的 15 个文件、`decision_report.tsv` 全部列、`summary.json` 全部既有键 |
+| C1 | 默认输出逐字节不变：`tests/golden.py::STABLE_FILES` 中原有 15 个文件、`decision_report.tsv` 全部列、`summary.json` 全部既有键 |
 | C2 | 新增信息只进**新文件**，或挂在 opt-in 开关后（`--gff-qualifiers`） |
 | C3 | 只标记不删除：E7 的融合/嵌合候选在首个版本不参与裁决 |
 | C4 | `OUTPUT_SCHEMA_VERSION` 在 E1–E4 全部合入后一次性 1.3 → 1.4，并在 README 输出表登记；中途不改 |
@@ -52,7 +52,7 @@ RefAnno 在**裁决**上已经比 EGAPx 严格（结构优先、家族救援、f
 
 | 任务 | 优先级 | 产出 | 依赖 | 验收摘要 |
 |---|---|---|---|---|
-| E1 证据档案 | P0 | `evidence_profile.tsv` | 无 | 行数 = `decision_report.tsv` 行数；列集合由单测锁定 |
+| E1 证据档案 | P0 | `evidence_profile.tsv` | 无 | 行数 = `decision_report.tsv` 行数 + `dropped.gff3` 基因数；列集合由单测锁定 |
 | E2 分类计数 | P0 | `feature_counts.tsv` | E1 | 与 `summary.json` 交叉一致的不变量全部成立 |
 | E3 证据来源矩阵 | P1 | `evidence_sources.tsv` | E1 | 任取一个 final 基因，仅凭该文件可回答"凭什么" |
 | E4 GFF 质量属性 | P0 | `--gff-qualifiers` 开关 | E1 | 开关关闭时输出与基线逐字节一致 |
@@ -64,7 +64,7 @@ RefAnno 在**裁决**上已经比 EGAPx 严格（结构优先、家族救援、f
 
 ### E1 `evidence_profile.tsv`
 
-一行一个最终转录本（含 alternative），主键 `transcript_id`，与 `decision_report.tsv` 可 join。行序与 `final.gff3` / `weak.gff3` 写出顺序一致，再接 `dropped.gff3` 顺序。
+一行一个转录本（含 alternative 与 dropped），主键 `transcript_id`，与 `decision_report.tsv` 可 join。行序与 `decision_report.tsv` 一致，其后接 `dropped.gff3` 顺序。
 
 | 列 | 语义 | 来源 | 空值 |
 |---|---|---|---|
@@ -91,11 +91,10 @@ RefAnno 在**裁决**上已经比 EGAPx 严格（结构优先、家族救援、f
 `gene_biotype` 判定按优先级取第一条命中：
 
 1. `pseudogene`：`orf_status ∈ {internal_stop, frame_error}`；
-2. `unknown`：`orf_status = no_start_no_stop` 且 `complete_cds = 0` 且无蛋白支持；
-3. `protein_coding`：`complete_cds = 1`；
-4. `unknown`：其余。
+2. `unknown`：`orf_status = no_start_no_stop`（既无起始也无终止，ORF 本身不成立）；
+3. `protein_coding`：其余，包括 5′/3′ 截断但阅读框自洽的 `no_start` / `no_stop`。
 
-`partial=true` 与 `gene_biotype=protein_coding` 可同时出现（5′/3′ 截断但阅读框自洽）。
+`partial=true` 与 `gene_biotype=protein_coding` 因此可以同时出现；`partial` 只描述完整性，不改变编码分类。
 
 实现要点：
 
@@ -170,13 +169,14 @@ transcript_id  locus_id  source_type  source_name  identity  coverage
 
 ### E4 `--gff-qualifiers`
 
-开关打开时，在 `final.gff3` / `weak.gff3` 的 gene 行**追加**属性，不改已有属性、不改元素顺序、不改文件名：
+开关打开时，在 `final.gff3` / `weak.gff3` 的 gene 行追加质量属性；元素顺序与文件名不变：
 
+- `gene_biotype` 由固定值 `protein_coding` 改为真实分类；
+- `biotype=protein_coding|pseudogene|unknown`（与 `gene_biotype` 同义，供只认 `biotype` 的下游使用）
 - `pseudo=true`（`gene_biotype=pseudogene` 时）
 - `partial=true`（`partial=true` 时）
-- `biotype=protein_coding|pseudogene|unknown`（与 `gene_biotype` 同义，供只认 `biotype` 的下游使用）
-- `noncanonical_junctions=N`
-- `min_junction_support=N`（取 unique reads）
+- `noncanonical_junctions=N`（有多内含子时）
+- `min_junction_support=N`（取 unique reads，有多内含子时）
 
 **不建议复用 `exception=low-quality sequence region`**：GFF3 的 `exception` 在 GenBank 提交语境下专指测序/组装质量问题，我们的"非经典剪接"不是同一回事，混用会误导审稿人和提交系统。非经典剪接用独立属性表达。
 
@@ -227,7 +227,7 @@ Go/No-Go：M2 结束时 E3 若无法可靠还原来源（只能靠推断），�
 
 ## 7. 验收清单
 
-- [ ] `tests/golden.py` 15 个文件哈希不变，`decision_report.tsv` 投影哈希不变，`summary.json` 既有键值不变
+- [ ] `tests/golden.py` 原有 15 个文件哈希不变，`decision_report.tsv` 投影哈希不变，`summary.json` 既有键值不变；新增 2 个文件进入 golden 基线
 - [ ] 新文件在两次同参数运行下字节一致
 - [ ] E2 不变量单测全部通过
 - [ ] 三物种 benchmark 重跑：基因级 precision / recall 与基线完全一致（本任务不应改变任何裁决）
