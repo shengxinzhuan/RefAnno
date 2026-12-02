@@ -53,7 +53,7 @@ class WorkflowTests(unittest.TestCase):
             rows = list(reader)
         with (outdir / "summary.json").open() as handle:
             summary = json.load(handle)
-        self.assertEqual(summary["refanno_version"], "1.3.0")
+        self.assertEqual(summary["refanno_version"], "1.4.0")
         self.assertEqual(summary["output_schema_version"], "1.4")
         return rows, summary
 
@@ -64,7 +64,7 @@ class WorkflowTests(unittest.TestCase):
     def assert_manifest(self, outdir):
         manifest = json.loads((outdir / "run_manifest.json").read_text())
         self.assertEqual(manifest["status"], "completed")
-        self.assertEqual(manifest["refanno_version"], "1.3.0")
+        self.assertEqual(manifest["refanno_version"], "1.4.0")
         self.assertEqual(manifest["output_schema_version"], "1.4")
         self.assertTrue(manifest["inputs"])
         self.assertTrue(all(len(record["sha256"]) == 64 for record in manifest["inputs"]))
@@ -382,12 +382,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_version(self):
         result = self.run_command([sys.executable, str(self.script), "--version"])
-        self.assertEqual(result.stdout.strip(), "RefAnno 1.3.0")
+        self.assertEqual(result.stdout.strip(), "RefAnno 1.4.0")
 
     def test_citation(self):
         result = self.run_command([sys.executable, str(self.script), "--citation"])
         self.assertIn("github.com/shengxinzhuan/RefAnno", result.stdout)
-        self.assertIn("RefAnno 1.3.0", result.stdout)
+        self.assertIn("RefAnno 1.4.0", result.stdout)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ refanno --version
 也可以用容器（镜像随版本 tag 自动构建到 `ghcr.io/shengxinzhuan/refanno`）：
 
 ```bash
-docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.3.0 --version
+docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.4.0 --version
 ```
 
 ## 快速开始
