@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.synthetic import build_multiexon, build_single_exon
+from tests.synthetic import build_chain_conflict, build_multiexon, build_single_exon
 
 REPORT_FIELDS = [
     "gene_id", "transcript_id", "role", "chrom", "start", "end", "strand", "source_model",
@@ -193,6 +193,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(long_event["related_source_model"], "setA|short.t1")
         self.assertEqual(long_event["related_gene_id"], "REFA000001")
         self.assertTrue(long_event["cds_overlap_source"])
+
+    def test_consensus_chain_outranks_protein_coverage_for_representative(self):
+        build_chain_conflict(self.root)
+        outdir = self.root / "out"
+        self.run_command(self.command(self.root, outdir) + [
+            "--set", f"setC={self.root / 'setC.gff3'}",
+            "--miniprot-gff", str(self.root / "evidence.gff3"),
+            "--proteins", str(self.root / "proteins.faa"),
+        ])
+        rows, summary = self.load_result(outdir)
+        self.assertEqual(summary["genes"], 1)
+        self.assertEqual(rows[0]["source_model"], "setA|alpha.t1")
+        self.assertEqual(rows[0]["reason"], "2set_chain_consensus")
+        self.assertEqual(rows[0]["selection"], "protein_coverage")
+        events = self.read_tsv(outdir / "decision_events.tsv")
+        gamma = next(row for row in events if row["source_model"] == "setC|gamma.t1")
+        self.assertEqual(gamma["outcome"], "dropped")
+        self.assertEqual(gamma["reason"], "locus_conflict_lower_rank")
+        self.assertEqual(gamma["related_source_model"], "setA|alpha.t1")
 
     def test_miniprot_fasta_workflow(self):
         miniprot = os.environ.get("REFANNO_MINIPROT") or shutil.which("miniprot")

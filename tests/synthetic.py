@@ -157,3 +157,47 @@ def build_multiexon(root):
         for name, second in (("A1", 2001), ("A2", 2001), ("B1", 3001), ("B2", 3001)):
             offset = second - 901
             out.write(f"chr1\t900\t{second + 199}\t{name}\t60\t+\t900\t{second + 199}\t0\t2\t250,200,\t0,{offset},\n")
+
+
+def build_chain_conflict(root):
+    """同座链冲突: setA/setB 共享正确链(2 集共识), setC(miniprot) 不同链但蛋白覆盖更高。
+
+    旧排名下蛋白覆盖占优 setC 胜出; 共识优先排名下 setA/setB 链应胜出。
+    """
+    random.seed(41)
+    length = 130000
+    genome = ["A"] * length
+    codons = [random.choice(CODONS) for _ in range(700)]
+
+    def put(start, seq):
+        genome[start - 1:start - 1 + len(seq)] = list(seq)
+
+    shared = "ATG" + "".join(codons[1:167])                # 501 nt, X 与 gamma 共有的 e1
+    put(10000, shared)
+    put(11200, "".join(codons[167:267]))                   # 300 nt, X 的 e2(与 gamma e2 共享)
+    put(12000, "".join(codons[267:433]) + "TAA")           # 501 nt, X 的 e3(含终止)
+    put(10501, "".join(codons[300:360]))                   # 180 nt, gamma e1 延申段(落在 X 内含子)
+    put(11700, "".join(codons[400:498]) + "TAA")           # 297 nt, gamma e3(落在 X 内含子2, 含终止)
+    write_fasta(root / "genome.fa", genome)
+
+    x_blocks = [(10000, 10500), (11200, 11499), (12000, 12500)]
+    g_blocks = [(10000, 10680), (11200, 11499), (11700, 11996)]
+    for name, gene_id, blocks in (("setA", "alpha", x_blocks), ("setB", "beta", x_blocks),
+                                  ("setC", "gamma", g_blocks)):
+        with (root / f"{name}.gff3").open("w") as out:
+            out.write("##gff-version 3\n")
+            out.write(f"chr1\tsynthetic\tgene\t{blocks[0][0]}\t{blocks[-1][1]}\t.\t+\t.\tID={gene_id}\n")
+            out.write(f"chr1\tsynthetic\tmRNA\t{blocks[0][0]}\t{blocks[-1][1]}\t.\t+\t.\tID={gene_id}.t1;Parent={gene_id}\n")
+            for start, end in blocks:
+                out.write(f"chr1\tsynthetic\texon\t{start}\t{end}\t.\t+\t.\tParent={gene_id}.t1\n")
+            for start, end in blocks:
+                out.write(f"chr1\tsynthetic\tCDS\t{start}\t{end}\t.\t+\t0\tParent={gene_id}.t1\n")
+
+    with (root / "evidence.gff3").open("w") as out:
+        out.write("##gff-version 3\n")
+        out.write("chr1\tminiprot\tmRNA\t10000\t11996\t.\t+\t.\tID=hit1;Target=p1 1 425;Identity=1.0\n")
+        for start, end in g_blocks:
+            out.write(f"chr1\tminiprot\tCDS\t{start}\t{end}\t.\t+\t0\tParent=hit1\n")
+    with (root / "proteins.faa").open("w") as out:
+        out.write(">p1\n" + "M" + "A" * 424 + "\n")
+    write_bam(root / "rna.bam", [], length)

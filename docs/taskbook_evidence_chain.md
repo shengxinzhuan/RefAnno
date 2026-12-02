@@ -272,3 +272,50 @@ Go/No-Go：M2 结束时 E3 若无法可靠还原来源（只能靠推断），�
 | H4 | schema 1.4 何时发布 | E1–E4 合入后一次性升版，不逐任务升 |
 
 AI 可独立完成 E1–E7 全部代码、单测与 README；真实数据人工判读（E7）与 H1–H4 需要你确认。
+
+## 10. 2026-12-02 代表排名修复（consensus-first）
+
+E 系列之外的独立修复，源于"为什么打不过单工具 de novo"的归因分析。
+
+**机制**：同座不同链裁决时，`representative_rank` 在同一证据 basis 内把
+`protein_coverage/query_coverage/identity` 排在 `len(sources)` 之前。miniprot 是
+蛋白→基因组直接比对，覆盖度天然偏高，其单源链在同座冲突中系统性挤掉
+annevo/helixer 的正确多源共识链（失败模型以 `locus_conflict_lower_rank` 进
+dropped）。ath 实测：annevo 判对但 refanno 判错 502 个基因，其中 438 个是代表
+被换（386 miniprot + 52 helixer），净亏 240 个 exact 基因 ≈ 3.4pt 基因 F1——
+这正是 ath refanno(0.7843) 落后 annevo 单工具(0.8175) 的全部差距来源。
+
+**改动**（`refanno/adjudication.py::representative_rank`）：同一 basis 内排序键改为
+`len(sources) → structure_rank(新增) → complete_cds → … → protein_metrics(殿后)`。
+`--rank-by-source-weight` 分支不变。回归测试
+`test_consensus_chain_outranks_protein_coverage_for_representative`
+（合成数据：旧代码下必失败，已用 git stash 双向验证）。
+
+**三物种无 RNA 复刻验证**（final+weak，对照同输入 e14 复刻）：
+
+| 物种 | 基线 F1 | 修复后 F1 | Δ | 备注 |
+|---|---|---|---|---|
+| ath | 0.7843 | 0.8137 | +2.9pt | agreement=2 层 0.84→0.95，反超 annevo 的 0.92 |
+| dme(新helixer集) | 0.8292 | 0.8530 | +2.4pt | ExactTxR 0.797→0.832 |
+| osa | 0.6745 | 0.6804 | +0.6pt | 主要丢失是 unique_no_evidence 丢弃，不在本次修复范围 |
+
+ath 的 annevo 判对丢失 502→229（代表被换 386→125）。72 测试全绿。
+
+**遗留**：
+- 剩余 125 个 miniprot 代表：共识链无蛋白支持时 basis 1 仍输 basis 3（涉及
+  "无同源基因是否该信 ab initio"的精度取舍，未动）；
+- osa 约 290 个正确 helixer 链以 `unique_no_evidence` 整体丢弃——候选 Fix B：
+  空位点（无任何 winner 的 locus）保留最佳单源链进 weak 层，需单独评估；
+- Fix B 未定前，ath 与 annevo 单工具的剩余差距 0.4pt 主要来自 agreement=1 层。
+
+**+RNA 复刻补充**（同代码同输入对照）：ath 0.8063→0.8165（与 annevo 0.8175 持平），
+dme 0.8235→0.8571（ExactTxR 0.760→0.809，RNA 重新成为正收益），osa 0.7000→0.7476
+（反超 evm 0.7334）。三物种 RNA 版全部达到或超过最佳单工具。
+
+**Fix B 否决**（2026-12-02，模拟数据）：对 rankfix 各输出，取 dropped 池中
+`unique_no_evidence` 且位点完全无 winner 的模型，对照参考基因评估并投影整体指标。
+候选池正确率仅 1.8%–17.8%（RNA 版更低），全部捞回 weak 的投影结果为全面负增长：
+osa+RNA F1 0.7476→0.6834（P −13.5pt）、ath+RNA 0.8165→0.7756（P −8.9pt）、
+dme+RNA 0.8571→0.8324（P −4.6pt）。`unique_no_evidence` 丢弃规则本身校准良好，
+"剩余 5pt 空间"只是毛 TP 侧的幻觉，Fix B 不做。模拟脚本
+`tmpdir/bench_rerun/fixb_simulate.py`。

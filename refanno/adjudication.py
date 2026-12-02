@@ -185,9 +185,12 @@ def representative_rank(item, args):
     model, _, _, sources = item
     evidence_rank, _ = representative_basis(item, args)
     splice_fraction = model.splice_supported / model.junctions_total if model.cds_introns else 0.0
+    structure_rank = {"exact_isoseq": 4, "supported": 3, "sequence_supported": 2, "partial": 1}.get(
+        model.structure_status, 0)
     protein_metrics = (model.protein_coverage, model.protein_query_coverage, model.protein_identity) if evidence_rank == 3 else (0, 0, 0)
-    metrics = (evidence_rank, model.complete_cds, model.structure_coverage, splice_fraction, model.iso_support,
-               model.depth, model.coverage) + protein_metrics + (len(sources), model.source_weight)
+    metrics = (evidence_rank, len(sources), structure_rank, model.complete_cds,
+               model.structure_coverage, splice_fraction, model.iso_support,
+               model.depth, model.coverage) + protein_metrics + (model.source_weight,)
     if args.rank_by_source_weight:
         metrics = (model.source_weight,) + metrics[:-1]
     return descending_rank(metrics, model.key)
