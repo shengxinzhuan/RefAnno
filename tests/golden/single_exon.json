@@ -63,6 +63,7 @@
   "report_sha256": "3634bab6f355b4b4c6afcb949dbbd09a666b9f4e69ea9af662e3af0dda5ad3c5",
   "summary": {
     "alternative_transcripts": 0,
+    "conflict_reattached_transcripts": 0,
     "dropped_transcripts": 2,
     "duplicate_clusters": 1,
     "duplicate_genes": 2,

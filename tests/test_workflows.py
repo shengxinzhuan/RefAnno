@@ -53,7 +53,7 @@ class WorkflowTests(unittest.TestCase):
             rows = list(reader)
         with (outdir / "summary.json").open() as handle:
             summary = json.load(handle)
-        self.assertEqual(summary["refanno_version"], "1.4.0")
+        self.assertEqual(summary["refanno_version"], "1.4.1")
         self.assertEqual(summary["output_schema_version"], "1.4")
         return rows, summary
 
@@ -64,7 +64,7 @@ class WorkflowTests(unittest.TestCase):
     def assert_manifest(self, outdir):
         manifest = json.loads((outdir / "run_manifest.json").read_text())
         self.assertEqual(manifest["status"], "completed")
-        self.assertEqual(manifest["refanno_version"], "1.4.0")
+        self.assertEqual(manifest["refanno_version"], "1.4.1")
         self.assertEqual(manifest["output_schema_version"], "1.4")
         self.assertTrue(manifest["inputs"])
         self.assertTrue(all(len(record["sha256"]) == 64 for record in manifest["inputs"]))
@@ -212,6 +212,46 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(gamma["outcome"], "dropped")
         self.assertEqual(gamma["reason"], "locus_conflict_lower_rank")
         self.assertEqual(gamma["related_source_model"], "setA|alpha.t1")
+
+    def test_conflict_loser_reattached_as_alternative(self):
+        build_chain_conflict(self.root, gamma_canonical=True)
+        outdir = self.root / "out"
+        self.run_command(self.command(self.root, outdir) + [
+            "--set", f"setC={self.root / 'setC.gff3'}",
+            "--miniprot-gff", str(self.root / "evidence.gff3"),
+            "--proteins", str(self.root / "proteins.faa"),
+        ])
+        rows, summary = self.load_result(outdir)
+        self.assertEqual(summary["genes"], 1)
+        self.assertEqual(summary["transcripts"], 2)
+        self.assertEqual(summary["conflict_reattached_transcripts"], 1)
+        primary = next(row for row in rows if row["role"] == "primary")
+        self.assertEqual(primary["source_model"], "setA|alpha.t1")
+        alternative = next(row for row in rows if row["role"] == "alternative")
+        self.assertEqual(alternative["source_model"], "setC|gamma.t1")
+        self.assertEqual(alternative["reason"], "locus_conflict_reattach")
+        self.assertEqual(alternative["selection"], "evidence_gated_reattach")
+        self.assertEqual(alternative["evidence_class"], "homology_only")
+        self.assertEqual(alternative["gene_id"], primary["gene_id"])
+        final_gff = (outdir / "final.gff3").read_text()
+        self.assertIn("setC|gamma.t1", final_gff)
+        self.assertNotIn("setC|gamma.t1", (outdir / "conflicting_models.gff3").read_text())
+
+    def test_no_conflict_reattach_keeps_loser_dropped(self):
+        build_chain_conflict(self.root, gamma_canonical=True)
+        outdir = self.root / "out"
+        self.run_command(self.command(self.root, outdir) + [
+            "--set", f"setC={self.root / 'setC.gff3'}",
+            "--miniprot-gff", str(self.root / "evidence.gff3"),
+            "--proteins", str(self.root / "proteins.faa"),
+            "--no-conflict-reattach",
+        ])
+        rows, summary = self.load_result(outdir)
+        self.assertEqual(summary["genes"], 1)
+        self.assertEqual(summary["transcripts"], 1)
+        self.assertEqual(summary["conflict_reattached_transcripts"], 0)
+        self.assertNotIn("setC|gamma.t1", (outdir / "final.gff3").read_text())
+        self.assertIn("setC|gamma.t1", (outdir / "conflicting_models.gff3").read_text())
 
     def test_miniprot_fasta_workflow(self):
         miniprot = os.environ.get("REFANNO_MINIPROT") or shutil.which("miniprot")
@@ -382,12 +422,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_version(self):
         result = self.run_command([sys.executable, str(self.script), "--version"])
-        self.assertEqual(result.stdout.strip(), "RefAnno 1.4.0")
+        self.assertEqual(result.stdout.strip(), "RefAnno 1.4.1")
 
     def test_citation(self):
         result = self.run_command([sys.executable, str(self.script), "--citation"])
         self.assertIn("github.com/shengxinzhuan/RefAnno", result.stdout)
-        self.assertIn("RefAnno 1.4.0", result.stdout)
+        self.assertIn("RefAnno 1.4.1", result.stdout)
 
 
 if __name__ == "__main__":

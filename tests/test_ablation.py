@@ -1,4 +1,5 @@
 import csv
+import functools
 import json
 import subprocess
 import sys
@@ -67,6 +68,22 @@ class AblationTests(unittest.TestCase):
         baseline_primary = next(row for row in baseline_rows if row["role"] == "primary")
         self.assertIn("weak_splice_sites", baseline_primary["review"])
         self.assertEqual(ablated["review_genes"], baseline["review_genes"] - 1)
+
+    def test_no_rna_gate_keeps_weak_single_exon(self):
+        weak = functools.partial(build_single_exon, short_depth=15)
+        _, gated = self.run_refanno(weak, "gated", "--miniprot-gff", "{root}/evidence.gff3")
+        outdir, ablated = self.run_refanno(weak, "ablated", "--miniprot-gff", "{root}/evidence.gff3",
+                                           "--no-rna-gate")
+        self.assertEqual(gated["genes"], 3)
+        self.assertEqual(ablated["genes"], 4)
+        short = next(row for row in self.read_tsv(outdir / "decision_report.tsv")
+                     if row["source_model"] == "setA|short.t1")
+        self.assertEqual(short["selection"], "rna_structure_depth")
+        gated_events = self.read_tsv(self.root / "gated_out" / "decision_events.tsv")
+        short_event = next(row for row in gated_events if row["source_model"] == "setA|short.t1")
+        self.assertEqual(short_event["outcome"], "dropped")
+        self.assertEqual(short_event["reason"], "unique_no_evidence")
+        self.assertTrue(json.loads((outdir / "run_manifest.json").read_text())["parameters"]["no_rna_gate"])
 
     def test_keep_locus_conflicts_retains_lower_ranked_structure(self):
         _, baseline = self.run_refanno(build_single_exon, "base", "--miniprot-gff", "{root}/long_protein.gff3")

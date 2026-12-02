@@ -129,6 +129,20 @@ def model_has_expression(model, sj, iso, args):
     return False
 
 
+def passes_rna_gate(model, args):
+    """单源模型凭 RNA 证据保留时的精确率门控。
+
+    零星短读长比对（个别 junction、低深度覆盖）常把结构有误的单源模型顶成
+    unique_with_evidence。门控要求多外显子模型的全部 CDS junction 都有支持、
+    单外显子模型达到更高的 CDS 深度；Iso-seq 精确链本身就是强证据，直接放行。
+    """
+    if model.iso_support >= args.min_isoform_molecules:
+        return True
+    if model.cds_introns:
+        return model.junctions_supported == model.junctions_total
+    return model.coverage >= 0.5 and model.depth >= args.rna_gate_min_depth
+
+
 def model_has_protein(model, proteins, args):
     if "internal_stop" in model.review:
         return False
@@ -227,7 +241,8 @@ def choose_representatives(loci, sj, iso, proteins, args, trusted, tandem_info):
                 reason = f"{len(sources)}set_chain_consensus"
             elif best.set_name.lower() in trusted:
                 reason = "trusted_unique"
-            elif model_has_expression(best, sj, iso, args):
+            elif (model_has_expression(best, sj, iso, args)
+                  and (args.no_rna_gate or passes_rna_gate(best, args))):
                 reason = "unique_with_evidence"
             elif model_has_protein(best, proteins, args):
                 reason = "unique_with_protein"

@@ -133,6 +133,7 @@ class Model:
     fusion_candidate: bool = False
     chimera_candidate: bool = False
     chimera_note: str = ""
+    conflict_reattach: bool = False
     output_id: str = ""
     utr_note: str = ""
     review: list = field(default_factory=list)

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from . import CITATION, DESCRIPTION, __version__
 from .audit import new_phases, timed, write_run_manifest
 from .adjudication import choose_representatives, cluster_loci, evaluate_models, prepare_tandem_evidence
-from .consensus import apply_utr_consensus, attach_isoforms
+from .consensus import apply_utr_consensus, attach_isoforms, reattach_conflicts
 from .evidence import (
     DepthIndex,
     Genome,
@@ -74,7 +74,13 @@ def parse_args(argv=None):
     parser.add_argument("--min-isoform-molecules", type=int, default=2)
     parser.add_argument("--min-cds-coverage", type=float, default=0.9)
     parser.add_argument("--min-sj", type=int, default=3)
+    parser.add_argument("--rna-gate-min-depth", type=float, default=20.0,
+                        help="单源单外显子模型凭 RNA 深度保留所需的最低 CDS 深度")
     parser.add_argument("--conflict-overlap", type=float, default=0.3)
+    parser.add_argument("--reattach-min-cds", type=int, default=150,
+                        help="冲突补挂备选转录本的最短 CDS")
+    parser.add_argument("--reattach-max-per-gene", type=int, default=2,
+                        help="每个基因最多补挂的冲突落选转录本数")
     parser.add_argument("--tandem-max-gap", type=int, default=20000, help="串联重复相邻基因最大间距")
     parser.add_argument("--tandem-cds-ratio", type=float, default=1.8, help="串联重复相邻基因最大 CDS 长度比")
     parser.add_argument("--tandem-min-members", type=int, default=3, help="tandem 簇最少成员数；默认 2 成员标 duplicate")
@@ -94,6 +100,10 @@ def parse_args(argv=None):
     ablation.add_argument("--uniform-source-weights", action="store_true", help="所有输入集合权重设为 1.0")
     ablation.add_argument("--keep-locus-conflicts", action="store_true",
                           help="保留同座位冲突中排名较低的结构，不做冲突删除")
+    ablation.add_argument("--no-conflict-reattach", action="store_true",
+                          help="关闭冲突补挂：落选链不再作为备选转录本挂回获胜基因")
+    ablation.add_argument("--no-rna-gate", action="store_true",
+                          help="关闭单源模型 RNA 证据门控：有任意 junction 或深度证据即保留")
     ablation.add_argument("--rank-by-source-weight", action="store_true",
                           help="主代表排序时来源权重优先于结构覆盖度")
     args = parser.parse_args(argv)
@@ -106,6 +116,10 @@ def parse_args(argv=None):
         parser.error("覆盖度、主导度、一致性和冲突重叠阈值必须在 0–1 之间")
     if args.min_isoform_molecules < 1 or args.utr_min_molecules < 1 or args.min_sj < 1 or args.threads < 1:
         parser.error("分子数、junction 支持阈值和线程数必须至少为 1")
+    if args.rna_gate_min_depth < 0:
+        parser.error("RNA 门控深度下限不能为负")
+    if args.reattach_min_cds < 0 or args.reattach_max_per_gene < 1:
+        parser.error("补挂 CDS 下限不能为负，每基因补挂上限至少为 1")
     if args.tandem_max_gap < 0 or args.tandem_cds_ratio < 1 or args.tandem_min_members < 2 or args.tandem_min_multi_depth < 0:
         parser.error("串联间距和多重深度不能为负，CDS 长度比至少为 1，簇成员数至少为 2")
     if args.splice_scores and (args.minisplice or args.splice_model):
@@ -190,6 +204,8 @@ def run(argv=None):
             apply_utr_consensus(winners, iso, args)
         if args.max_isoforms > 1 and len(iso):
             attach_isoforms(winners, sj, iso, genome, args)
+        if args.max_isoforms > 1 and not args.no_conflict_reattach:
+            reattach_conflicts(winners, relations, sj, iso, genome, args)
     with timed(phases, "output"):
         summary = write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                 bam_stats=bam_stats, protein_evidence=protein_evidence, depth=depth)

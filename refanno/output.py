@@ -5,7 +5,7 @@ import os
 from collections import Counter
 
 from . import OUTPUT_SCHEMA_VERSION, __version__
-from .adjudication import chain_groups, cluster_loci, detect_duplicate_clusters
+from .adjudication import chain_groups, cluster_loci, detect_duplicate_clusters, evidence_class
 from .chimera import annotate_chimera
 from .models import ORF_LABELS, attr_text, blocks_coverage, natural_key, overlap, translate
 
@@ -1120,10 +1120,15 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 alternative.output_id = gene_id
                 write_transcript(out_gff, out_proteins, alternative, gene_id, rank, genome, "alternative", support)
                 transcript_count += 1
+                if alternative.conflict_reattach:
+                    alt_reason, alt_selection = "locus_conflict_reattach", "evidence_gated_reattach"
+                    alt_class = evidence_class(alternative, alt_reason, args)
+                else:
+                    alt_reason, alt_selection, alt_class = "isoseq_exact_chain", "isoseq_chain_abundance", "isoseq_exact"
                 records[alternative.key] = {
                     "gene_id": gene_id, "transcript_id": f"{gene_id}-T{rank}", "outcome": "alternative",
-                    "reason": "isoseq_exact_chain", "selection": "isoseq_chain_abundance",
-                    "evidence_class": "isoseq_exact", "related_model": model.key,
+                    "reason": alt_reason, "selection": alt_selection,
+                    "evidence_class": alt_class, "related_model": model.key,
                 }
                 profile_rows.append(profile_row(alternative, records[alternative.key], tier,
                                                 junction_support(sj, alternative), locus_map,
@@ -1137,7 +1142,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                  "end": alternative.exons[-1][1], "strand": alternative.strand,
                                  "source_model": alternative.source_model,
                                  "structure_status": alternative.structure_status,
-                                 "evidence_class": "isoseq_exact",
+                                 "evidence_class": alt_class,
                                  "structure_coverage": f"{alternative.structure_coverage:.3f}",
                                  "junctions_supported": alternative.junctions_supported,
                                  "junctions_total": alternative.junctions_total,
@@ -1159,7 +1164,7 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                                  "duplicate_size": duplicate["size"] if duplicate else "",
                                  "support": alternative.set_name, "n_source_sets": 1,
                                  "source_models": alternative.source_model,
-                                 "reason": "isoseq_exact_chain", "selection": "isoseq_chain_abundance",
+                                 "reason": alt_reason, "selection": alt_selection,
                                  "review": "", "output_tier": tier})
 
     with open(os.path.join(args.outdir, "dropped.gff3"), "w") as out:
@@ -1203,6 +1208,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
         "final_genes": sum(output_tier(w) == "final" for w in winners),
         "weak_genes": sum(output_tier(w) == "weak" for w in winners),
         "genes_with_alternatives": iso_loci, "alternative_transcripts": transcript_count - len(winners),
+        "conflict_reattached_transcripts": sum(
+            1 for w in winners for alternative, _ in w["alternatives"] if alternative.conflict_reattach),
         "dropped_transcripts": len(models) - len(retained),
         "utr_consensus_applied": sum(bool(w["model"].utr_note) for w in winners),
         "utr_consensus_changed": sum(bool(w.get("utr_changed")) for w in winners),

@@ -33,7 +33,7 @@ refanno --version
 也可以用容器（镜像随版本 tag 自动构建到 `ghcr.io/shengxinzhuan/refanno`）：
 
 ```bash
-docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.4.0 --version
+docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.4.1 --version
 ```
 
 ## 快速开始
@@ -92,10 +92,12 @@ RefAnno 不再把蛋白、RNA、外显子数和 UTR 混入一个无法解释的�
 
 多套注释中，同一 CDS 剪接链得到至少两个输入集合支持时可以保留。非可信集合中的单套模型满足以下任一条件也可保留：
 
-1. 有达到阈值的二代 junction、CDS 深度或 Iso-seq 完整链支持；
+1. 有达到阈值的二代 junction、CDS 深度或 Iso-seq 完整链支持（需通过 RNA 证据门控，见下）；
 2. 有合格的同源蛋白支持；
 3. 输入集合通过 `--trusted-set NAME` 指定为可信集合；
 4. 符合重复家族的间接证据保留规则。
+
+凭 RNA 证据保留单源模型时还有一道精确率门控：零星短读长比对（个别 junction、低深度覆盖）常把结构有误的单源模型顶成 `unique_with_evidence`。门控要求多外显子模型的全部 CDS junction 都有支持，单外显子模型的 CDS 深度不低于 `--rna-gate-min-depth`（默认 20）；Iso-seq 精确链本身就是强证据，直接放行。`--no-rna-gate` 可关闭门控恢复旧行为。
 
 `egapx`、`eviann` 和 `e` 默认可信，其他集合可用 `--trusted-set` 加入。可信集合只影响保留，不会直接压过具有实验证据的冲突模型。
 
@@ -160,6 +162,18 @@ if best.strand == other.strand and \
 ```
 
 双向比例是必要的：一个短 CDS 可能几乎完全落入长 CDS，但只占长 CDS 的一小部分。任一方向超过阈值即冲突，可避免同一基因的长短版本同时进入最终注释。阈值可用 `--conflict-overlap` 调整，默认 `0.3`。
+
+### 冲突落选结构补挂
+
+被淘汰的冲突链中有一部分是真实的可变剪接链，直接丢弃会拉低基因匹配率。裁决结束后，RefAnno 会按 `locus_conflict` 关系找回落选模型，证据门控全部通过时把它作为获胜基因的备选转录本补挂（`reason=locus_conflict_reattach`），不新增基因、不改变主代表：
+
+- 多外显子模型（单外显子落选链边界证据太弱，不补挂）；
+- ORF 完整且 CDS ≥ `--reattach-min-cds`（默认 150 bp）；
+- 全部 CDS junction 有 RNA 支持，或有独立蛋白支持（二选一）；
+- 通过替代转录本结构检查（`valid_alternative`：读框、内部终止子、内含子长度、非经典 motif 需 RNA 支持）；
+- 与主代表及已挂替代链的内含子链不同；每基因最多补挂 `--reattach-max-per-gene`（默认 2）条，且不超过 `--max-isoforms` 上限。
+
+`--no-conflict-reattach` 可关闭该模块恢复旧行为。
 
 ## 串联重复与二联体
 
@@ -258,7 +272,7 @@ refanno --set A=a.gff3 --set B=b.gff3 --genome genome.fa --proteins related.faa 
 
 `--utr-consensus` 会对 CDS 兼容的长读进行局部链聚类。主导链达到分子数和主导度阈值后，可调整 UTR 外显子和末端；只有共识外显子完整覆盖 CDS 时才应用，CDS 不变。
 
-有 Iso-seq 时，每基因默认最多输出 3 条转录本：1 条主代表和最多 2 条替代链。替代链须有不少于 2 条 Iso-seq 分子精确支持完整 CDS 内含子链，且 CDS 覆盖 ≥90%。蛋白或二代证据不能替代这一要求。`--max-isoforms 1` 可关闭替代链输出。
+有 Iso-seq 时，每基因默认最多输出 3 条转录本：1 条主代表和最多 2 条替代链。Iso-seq 替代链须有不少于 2 条 Iso-seq 分子精确支持完整 CDS 内含子链，且 CDS 覆盖 ≥90%，蛋白或二代证据不能替代这一要求。没有 Iso-seq 时，替代链只能来自冲突落选结构补挂（见上文）。`--max-isoforms 1` 可关闭替代链输出。
 
 ## 依赖
 
@@ -355,6 +369,8 @@ samtools index -c isoseq.bam
 --set-weight NAME=FLOAT     覆盖集合默认权重，仅用于后续代表排序
 --trusted-set NAME          允许可信集合的单套模型直接保留
 --max-isoforms 3            每基因总转录本上限，范围 1–3
+--reattach-min-cds 150      冲突补挂备选转录本的最短 CDS
+--reattach-max-per-gene 2   每个基因最多补挂的冲突落选转录本数
 --id-prefix REFA            输出基因 ID 前缀
 --outdir DIR                输出目录，必需
 --gff-qualifiers            在 final/weak GFF 基因行追加 biotype、pseudo、partial 等质量属性
@@ -372,6 +388,8 @@ samtools index -c isoseq.bam
 --no-splice-scores          忽略 minisplice：不训练、不加载位点分数，也不把 spsc 传给 miniprot
 --uniform-source-weights    所有输入集合权重设为 1.0
 --keep-locus-conflicts      保留同座位冲突中排名较低的结构，不做冲突删除
+--no-conflict-reattach      关闭冲突补挂：落选链不再作为备选转录本挂回获胜基因
+--no-rna-gate               关闭单源模型 RNA 证据门控：有任意 junction 或深度证据即保留
 --rank-by-source-weight     主代表排序时来源权重优先于结构覆盖度
 ```
 
@@ -406,7 +424,7 @@ python -m pip install --no-deps -e .
 python -m unittest discover -v
 ```
 
-测试共 71 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_chimera.py` 覆盖串联融合与旁系嵌合的正反例（重叠成员、全长同源蛋白、同一 target 两次命中）；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
+测试共 75 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、冲突落选结构的证据门控补挂及其消融关闭、单源模型 RNA 证据门控及其消融关闭、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_chimera.py` 覆盖串联融合与旁系嵌合的正反例（重叠成员、全长同源蛋白、同一 target 两次命中）；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
 
 ## 输出
 

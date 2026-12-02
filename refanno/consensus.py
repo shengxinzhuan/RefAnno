@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from .adjudication import model_rank
 from .models import blocks_coverage, translate
 
@@ -102,3 +104,64 @@ def attach_isoforms(winners, sj, iso, genome, args):
                 continue
             seen_chains.add(model.cds_introns)
             winner["alternatives"].append((model, support))
+
+
+def reattachable(model, args):
+    """冲突落选模型能否补挂为获胜基因的备选转录本。
+
+    只考虑多外显子模型：单外显子落选的边界证据太弱，且单外显子参考的匹配
+    规则不同，补挂收益不抵假阳性风险。证据要求二选一：全部 CDS junction
+    有 RNA 支持，或有独立蛋白支持。
+    """
+    if not model.junctions_total:
+        return False
+    if not model.complete_cds or model.cds_len < args.reattach_min_cds:
+        return False
+    return model.junctions_supported == model.junctions_total or model.protein_supported
+
+
+def reattach_conflicts(winners, relations, sj, iso, genome, args):
+    """把同座位冲突中落选但证据达标的多外显子结构补挂为获胜基因的备选转录本。
+
+    裁决阶段每条链只保留排名最高的代表，其余链整组淘汰；其中相当一部分是
+    真实存在的可变剪接链。这里按 locus_conflict 关系找回落选链，证据门控
+    合格后挂到获胜基因下，不新增基因、不改变主代表。
+    """
+    models_by_key = {}
+    for winner in winners:
+        for model in winner["locus"]:
+            models_by_key[model.key] = model
+    losers = defaultdict(list)
+    for key, relation in relations.items():
+        if relation.get("rule") == "locus_conflict":
+            losers[relation.get("related_model", "")].append(key)
+    for winner in winners:
+        primary = winner["model"]
+        keys = losers.get(primary.key)
+        if not keys:
+            continue
+        attached = {primary.key} | {model.key for model, _ in winner["alternatives"]}
+        chains = {primary.cds_introns} | {model.cds_introns for model, _ in winner["alternatives"]}
+        candidates = []
+        for key in keys:
+            model = models_by_key.get(key)
+            if model is None or model.key in attached or model.cds_introns in chains:
+                continue
+            if not reattachable(model, args):
+                continue
+            if not valid_alternative(model, sj, iso, genome, args):
+                continue
+            candidates.append(model)
+        candidates.sort(key=model_rank)
+        reattached = 0
+        for model in candidates:
+            if len(winner["alternatives"]) >= args.max_isoforms - 1:
+                break
+            if reattached >= args.reattach_max_per_gene:
+                break
+            if model.cds_introns in chains:
+                continue
+            chains.add(model.cds_introns)
+            model.conflict_reattach = True
+            winner["alternatives"].append((model, model.iso_support))
+            reattached += 1

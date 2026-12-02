@@ -48,7 +48,7 @@ def make_read(name, start, cigar):
     return read
 
 
-def build_single_exon(root, related_duplicates=True):
+def build_single_exon(root, related_duplicates=True, short_depth=20):
     random.seed(17)
     length = 100000
     genome = list("A" * length)
@@ -97,7 +97,7 @@ def build_single_exon(root, related_duplicates=True):
                 read = make_read(f"read{counter}", pos, [(0, 50)])
                 reads.append(read)
 
-    add_coverage(1001, 1300, 20)
+    add_coverage(1001, 1300, short_depth)
     add_coverage(1201, 1599, 5)
     write_bam(root / "rna.bam", reads, length)
 
@@ -159,10 +159,12 @@ def build_multiexon(root):
             out.write(f"chr1\t900\t{second + 199}\t{name}\t60\t+\t900\t{second + 199}\t0\t2\t250,200,\t0,{offset},\n")
 
 
-def build_chain_conflict(root):
+def build_chain_conflict(root, gamma_canonical=False):
     """同座链冲突: setA/setB 共享正确链(2 集共识), setC(miniprot) 不同链但蛋白覆盖更高。
 
     旧排名下蛋白覆盖占优 setC 胜出; 共识优先排名下 setA/setB 链应胜出。
+    gamma_canonical=True 时给 gamma 的两个内含子放上 GT-AG  motif（不触碰任何 CDS），
+    使其通过 valid_alternative 的剪接 motif 检查，用于冲突补挂测试。
     """
     random.seed(41)
     length = 130000
@@ -178,6 +180,9 @@ def build_chain_conflict(root):
     put(12000, "".join(codons[267:433]) + "TAA")           # 501 nt, X 的 e3(含终止)
     put(10501, "".join(codons[300:360]))                   # 180 nt, gamma e1 延申段(落在 X 内含子)
     put(11700, "".join(codons[400:498]) + "TAA")           # 297 nt, gamma e3(落在 X 内含子2, 含终止)
+    if gamma_canonical:
+        for pos, motif in ((10681, "GT"), (11198, "AG"), (11500, "GT"), (11698, "AG")):
+            put(pos, motif)                                # gamma 内含子供体/受体, 均在所有 CDS 之外
     write_fasta(root / "genome.fa", genome)
 
     x_blocks = [(10000, 10500), (11200, 11499), (12000, 12500)]
