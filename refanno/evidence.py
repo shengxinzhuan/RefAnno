@@ -352,12 +352,44 @@ def run_miniprot(genome, proteins, executable, threads, outdir, spsc=None):
     return output
 
 
+def _overlap_bp_sorted(blocks, targets):
+    """Exact bp overlap sum for two sorted, non-overlapping block lists (two-pointer)."""
+    i = j = 0
+    na, nb = len(blocks), len(targets)
+    tot = 0
+    while i < na and j < nb:
+        as_, ae = blocks[i]
+        bs, be = targets[j]
+        if ae < bs:
+            i += 1
+        elif be < as_:
+            j += 1
+        else:
+            hi = ae if ae < be else be
+            lo = as_ if as_ > bs else bs
+            tot += hi - lo + 1
+            if ae < be:
+                i += 1
+            else:
+                j += 1
+    return tot
+
+
 class IsoIndex:
+    """Indexed Iso-Seq evidence chains.
+
+    Chains are deduplicated by (chrom, read_id) and sorted per chromosome by
+    (start, end, read_id) exactly as before. Intron tuples/sets and inverted
+    chain lookups are precomputed once so per-model queries scan only matching
+    candidates instead of every chain in a max_span genomic window.
+    """
+
     def __init__(self, chains):
         self.by_chrom = defaultdict(list)
         self.junctions = Counter()
         self.max_span = 0
         seen = set()
+        cached_intrs = {}
         for chain in chains:
             key = (chain.chrom, chain.read_id)
             if not chain.exons or key in seen:
@@ -365,12 +397,34 @@ class IsoIndex:
             seen.add(key)
             self.by_chrom[chain.chrom].append(chain)
             self.max_span = max(self.max_span, chain.end - chain.start + 1)
-            for intron in chain.introns:
+            intrs = chain.introns
+            cached_intrs[key] = intrs
+            for intron in intrs:
                 self.junctions[(chain.chrom, chain.strand, intron)] += 1
         self.starts = {}
+        self._intr_lists = {}
+        self._intr_sets = {}
+        self._by_exact_chain = {}
+        self._by_junction_chains = {}
         for chrom, values in self.by_chrom.items():
             values.sort(key=lambda c: (c.start, c.end, c.read_id))
             self.starts[chrom] = [c.start for c in values]
+            intr_lists = []
+            intr_sets = []
+            exact_map = defaultdict(list)
+            junc_map = defaultdict(list)
+            for idx, chain in enumerate(values):
+                intrs = cached_intrs[(chrom, chain.read_id)]
+                iset = frozenset(intrs)
+                intr_lists.append(intrs)
+                intr_sets.append(iset)
+                exact_map[(chain.strand, intrs)].append(chain)
+                for intron in intrs:
+                    junc_map[(chain.strand, intron)].append(idx)
+            self._intr_lists[chrom] = intr_lists
+            self._intr_sets[chrom] = intr_sets
+            self._by_exact_chain[chrom] = exact_map
+            self._by_junction_chains[chrom] = junc_map
 
     def __len__(self):
         return sum(len(values) for values in self.by_chrom.values())
@@ -383,21 +437,32 @@ class IsoIndex:
         return [c for c in values[lo:hi] if c.end >= start]
 
     def exact_support(self, model, min_coverage):
-        return len(self.supporting_chains(model, min_coverage))
+        cds = model.cds
+        if not cds:
+            return 0
+        target = model.cds_introns
+        cs, ce = cds[0][0], cds[-1][1]
+        min_bp = min_coverage * model.cds_len
+        n = 0
+        ov = _overlap_bp_sorted
+        for chain in self._by_exact_chain.get(model.chrom, {}).get((model.strand, target), ()):
+            if chain.end < cs or chain.start > ce:
+                continue
+            if ov(chain.exons, cds) >= min_bp:
+                n += 1
+        return n
 
     def supporting_chains(self, model, min_coverage):
         """与模型外显子链精确一致的 Iso-seq 分子（按覆盖度阈值过滤）。"""
-        if not model.cds:
+        cds = model.cds
+        if not cds:
             return []
         target = model.cds_introns
-        cds_span = (model.cds[0][0], model.cds[-1][1])
-        out = []
-        for chain in self.overlapping(model.chrom, *cds_span):
-            if chain.strand != model.strand or chain.introns != target:
-                continue
-            if blocks_coverage(chain.exons, model.cds) >= min_coverage * model.cds_len:
-                out.append(chain)
-        return out
+        cs, ce = cds[0][0], cds[-1][1]
+        min_bp = min_coverage * model.cds_len
+        ov = _overlap_bp_sorted
+        return [chain for chain in self._by_exact_chain.get(model.chrom, {}).get((model.strand, target), ())
+                if chain.end >= cs and chain.start <= ce and ov(chain.exons, cds) >= min_bp]
 
     def junction_support(self, model, intron):
         return self.junctions.get((model.chrom, model.strand, intron), 0)
@@ -405,15 +470,52 @@ class IsoIndex:
     def utr_compatible(self, model, min_coverage):
         if not model.cds:
             return []
+        model_introns = model.cds_introns
+        if not model_introns:
+            # Single-exon model: no anchor junction; fall back to exact overlap scan.
+            out = []
+            cds_span = (model.cds[0][0], model.cds[-1][1])
+            min_bp = min_coverage * model.cds_len
+            for chain in self.overlapping(model.chrom, *cds_span):
+                if chain.strand != model.strand:
+                    continue
+                intrs = chain.introns
+                if any(s <= c_end and e >= c_start for c_start, c_end in model.cds for s, e in intrs):
+                    continue
+                if blocks_coverage(chain.exons, model.cds) >= min_bp:
+                    out.append(chain)
+            return out
+        chrom = model.chrom
+        strand = model.strand
+        cs, ce = model.cds[0][0], model.cds[-1][1]
+        min_bp = min_coverage * model.cds_len
+        # Anchor on the rarest CDS intron: every compatible chain must contain it.
+        anchor = min(model_introns, key=lambda iv: self.junctions.get((chrom, strand, iv), 0))
+        indices = self._by_junction_chains.get(chrom, {}).get((strand, anchor), ())
+        values = self.by_chrom.get(chrom, [])
+        intr_lists = self._intr_lists.get(chrom, [])
+        intr_sets = self._intr_sets.get(chrom, [])
+        mset = frozenset(model_introns)
+        cds_blocks = model.cds
+        ov = _overlap_bp_sorted
+        bstarts = [b[0] for b in cds_blocks]
+        nb = len(cds_blocks)
         out = []
-        cds_span = (model.cds[0][0], model.cds[-1][1])
-        model_introns = set(model.cds_introns)
-        for chain in self.overlapping(model.chrom, *cds_span):
-            if chain.strand != model.strand or not model_introns.issubset(chain.introns):
+        for i in indices:
+            chain = values[i]
+            if chain.end < cs or chain.start > ce:
                 continue
-            if any(s <= ce and e >= cs for cs, ce in model.cds for s, e in chain.introns):
+            if not mset.issubset(intr_sets[i]):
                 continue
-            if blocks_coverage(chain.exons, model.cds) >= min_coverage * model.cds_len:
+            overlaps_cds = False
+            for s, e in intr_lists[i]:
+                k = bisect.bisect_right(bstarts, e) - 1
+                if k >= 0 and cds_blocks[k][1] >= s:
+                    overlaps_cds = True
+                    break
+            if overlaps_cds:
+                continue
+            if ov(chain.exons, cds_blocks) >= min_bp:
                 out.append(chain)
         return out
 

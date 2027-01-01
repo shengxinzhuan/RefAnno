@@ -77,6 +77,7 @@ def parse_args(argv=None):
     parser.add_argument("--rna-gate-min-depth", type=float, default=20.0,
                         help="单源单外显子模型凭 RNA 深度保留所需的最低 CDS 深度")
     parser.add_argument("--conflict-overlap", type=float, default=0.3)
+    parser.add_argument("--allow-cross-locus-isoforms", action="store_true", default=False, help="允许备选异构体与邻近保留位点冲突（默认关闭：自动拒绝跨位点异构体）")
     parser.add_argument("--reattach-min-cds", type=int, default=150,
                         help="冲突补挂备选转录本的最短 CDS")
     parser.add_argument("--reattach-max-per-gene", type=int, default=2,

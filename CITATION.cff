@@ -10,7 +10,7 @@ authors:
 repository: https://github.com/shengxinzhuan/RefAnno
 repository-code: https://github.com/shengxinzhuan/RefAnno
 license: MIT
-version: 1.5.0
+version: 1.5.1
 date-released: "2027-01-01"
 keywords:
   - gene annotation

@@ -1,6 +1,7 @@
 from collections import defaultdict
 
-from .adjudication import model_rank
+from .adjudication import model_rank, reciprocal_cds_overlap
+import bisect
 from .models import blocks_coverage, translate
 
 
@@ -79,13 +80,52 @@ def valid_alternative(model, sj, iso, genome, args):
     return True
 
 
+def _build_winner_cds_index(winners):
+    """Spatial index of retained primary models' CDS by (chrom, strand) for fast overlap lookup."""
+    by_cs = defaultdict(list)
+    for w in winners:
+        m = w["model"]
+        if m.cds:
+            by_cs[(m.chrom, m.strand)].append(m)
+    idx = {}
+    for key, models in by_cs.items():
+        models.sort(key=lambda m: (m.cds[0][0], m.cds[-1][1], m.key))
+        starts = [m.cds[0][0] for m in models]
+        max_span = max(m.cds[-1][1] - m.cds[0][0] + 1 for m in models)
+        idx[key] = (starts, max_span, models)
+    return idx
+
+
+def _conflicts_with_other_winner_cds(model, self_primary, winner_cds_index, overlap_limit):
+    """Return True if model conflicts with the primary model of a different retained locus."""
+    entry = winner_cds_index.get((model.chrom, model.strand))
+    if not entry or not model.cds:
+        return False
+    starts, max_span, items = entry
+    cs, ce = model.cds[0][0], model.cds[-1][1]
+    lo = bisect.bisect_left(starts, cs - max_span)
+    hi = bisect.bisect_right(starts, ce)
+    for i in range(lo, hi):
+        other = items[i]
+        if other.key == self_primary.key or other.cds[-1][1] < cs:
+            continue
+        if max(reciprocal_cds_overlap(model, other)) > overlap_limit:
+            return True
+    return False
+
+
 def attach_isoforms(winners, sj, iso, genome, args):
     primary_keys = {w["model"].key for w in winners}
+    winner_cds_index = _build_winner_cds_index(winners)
+    allow_cross = getattr(args, "allow_cross_locus_isoforms", False)
+    overlap_limit = getattr(args, "conflict_overlap", 0.3)
     for winner in winners:
         primary = winner["model"]
         candidates = []
         for model in winner["locus"]:
             if model.key in primary_keys or model is primary or model.strand != primary.strand:
+                continue
+            if not allow_cross and _conflicts_with_other_winner_cds(model, primary, winner_cds_index, overlap_limit):
                 continue
             if model.cds_introns == primary.cds_introns:
                 continue
@@ -135,6 +175,9 @@ def reattach_conflicts(winners, relations, sj, iso, genome, args):
     for key, relation in relations.items():
         if relation.get("rule") == "locus_conflict":
             losers[relation.get("related_model", "")].append(key)
+    winner_cds_index = _build_winner_cds_index(winners)
+    allow_cross = getattr(args, "allow_cross_locus_isoforms", False)
+    overlap_limit = getattr(args, "conflict_overlap", 0.3)
     for winner in winners:
         primary = winner["model"]
         keys = losers.get(primary.key)
@@ -148,6 +191,8 @@ def reattach_conflicts(winners, relations, sj, iso, genome, args):
             if model is None or model.key in attached or model.cds_introns in chains:
                 continue
             if not reattachable(model, args):
+                continue
+            if not allow_cross and _conflicts_with_other_winner_cds(model, primary, winner_cds_index, overlap_limit):
                 continue
             if not valid_alternative(model, sj, iso, genome, args):
                 continue

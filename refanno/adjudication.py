@@ -52,24 +52,36 @@ def evaluate_models(models, sj, iso, proteins, depth, genome, weights, min_sj, m
                     min_protein_identity, splice=None, min_splice_score=2.0):
     protein_cache = {}
     has_rna = bool(depth.bams or len(iso))
+    splice_strand_fn = genome.splice_strand
+    junctions_get = sj.get
+    iso_exact = iso.exact_support
+    iso_junc = iso.junction_support
     for model in models:
         model.source_weight = weights.get(model.set_name.lower(), 1.0)
         model.coverage, model.depth, model.multi_coverage, model.multi_depth = depth.get(model)
-        model.iso_support = iso.exact_support(model, min_coverage)
-        for intron in model.cds_introns:
-            unique, _ = sj.get(model, intron)
-            iso_n = iso.junction_support(model, intron)
+        cds_introns = model.cds_introns
+        n_introns = len(cds_introns)
+        model.iso_support = iso_exact(model, min_coverage)
+        js_supported = 0
+        canon = 0
+        strand = model.strand
+        chrom = model.chrom
+        for intron in cds_introns:
+            unique, _ = junctions_get(model, intron)
+            iso_n = iso_junc(model, intron)
             if unique >= min_sj or iso_n >= min_iso:
-                model.junctions_supported += 1
-            if genome.splice_strand(model.chrom, [intron]) == model.strand:
-                model.canonical_junctions += 1
-        if model.cds_introns:
-            model.structure_coverage = model.junctions_supported / model.junctions_total
+                js_supported += 1
+            if splice_strand_fn(chrom, [intron]) == strand:
+                canon += 1
+        model.junctions_supported = js_supported
+        model.canonical_junctions = canon
+        if n_introns:
+            model.structure_coverage = js_supported / n_introns
         else:
             model.structure_coverage = 1.0 if model.iso_support >= min_iso else model.coverage
-        if splice is not None and model.cds_introns:
+        if splice is not None and n_introns:
             site_scores = []
-            for intron in model.cds_introns:
+            for intron in cds_introns:
                 donor, acceptor = splice.intron_scores(model, intron)
                 if donor is not None and acceptor is not None:
                     site_scores.append(min(donor, acceptor))
@@ -79,11 +91,11 @@ def evaluate_models(models, sj, iso, proteins, depth, genome, weights, min_sj, m
                 model.splice_min_score = min(site_scores)
         model.rna_supported = bool(
             model.iso_support >= min_iso
-            or (model.cds_introns and model.junctions_supported)
-            or (not model.cds_introns and model.coverage >= 0.5 and model.depth >= 10)
+            or (n_introns and model.junctions_supported)
+            or (not n_introns and model.coverage >= 0.5 and model.depth >= 10)
         )
 
-        protein_key = (model.chrom, model.strand, tuple(model.cds))
+        protein_key = (chrom, strand, tuple(model.cds))
         if protein_key not in protein_cache:
             status = orf_status(genome.cds_sequence(model))
             complete = status["phase_ok"] and status["has_start"] and status["has_stop"] and not status["internal_stop"]
@@ -101,19 +113,19 @@ def evaluate_models(models, sj, iso, proteins, depth, genome, weights, min_sj, m
         if model.iso_support >= min_iso:
             model.structure_status = "exact_isoseq"
         elif not has_rna:
-            if splice is not None and model.cds_introns and model.splice_supported == model.junctions_total:
+            if splice is not None and n_introns and model.splice_supported == n_introns:
                 model.structure_status = "sequence_supported"
             else:
                 model.structure_status = "untested"
-        elif model.cds_introns and model.junctions_supported == model.junctions_total:
+        elif n_introns and model.junctions_supported == n_introns:
             model.structure_status = "supported"
-        elif not model.cds_introns and model.coverage >= 0.5 and model.depth >= 10:
+        elif not n_introns and model.coverage >= 0.5 and model.depth >= 10:
             model.structure_status = "supported"
         elif model.junctions_supported or model.iso_support or model.depth > 0:
             model.structure_status = "partial"
         else:
             model.structure_status = "unsupported"
-        if splice is not None and model.cds_introns and model.splice_supported < model.junctions_total:
+        if splice is not None and n_introns and model.splice_supported < n_introns:
             model.review.append("weak_splice_sites")
 
 

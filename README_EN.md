@@ -356,3 +356,12 @@ Benchmark scripts comparing RefAnno with EVM, Mikado and PASA on matched input s
 RefAnno is released under the **MIT License** (see `LICENSE`).
 
 Run `refanno --citation` for citation details; `CITATION.cff` enables Zenodo DOI generation per version. Please cite the exact software version you used (the RefAnno article is in preparation and will be listed here once published).
+## Version history
+
+### v1.5.1 (Jan 2027)
+- **Fixed spurious multi-locus merging caused by cross-locus isoform attachment**: previously, with Iso-seq evidence enabled, isoform attachment and conflict reattachment could attach candidate models that conflict with neighboring retained loci to the wrong gene. Their CDS was then included in the gene's combined CDS footprint, producing spurious multi-locus merge calls in gene-level statistics and downstream analyses. Attached and conflict-reattached isoforms are now checked for CDS conflict against other retained primary representatives using the `--conflict-overlap` threshold. Pass `--allow-cross-locus-isoforms` to restore the previous behavior if needed.
+- **Much faster Iso-seq evidence queries**: reworked `IsoIndex` with precomputed intron caches, direct lookup by exact CDS intron chain, and rarest-junction inverted lookup, plus faster overlap calculations. Model evaluation, UTR consensus, and output stages with Iso-seq inputs are substantially faster, with identical outputs.
+- Added regression unit tests for the cross-locus isoform guard; full test suite passes.
+
+### v1.5.0 (Jan 2027)
+- Default main output `final.gff3` now contains all retained genes (high-confidence + weak tiers); added `high_confidence.gff3` for the high-confidence-only subset and an `annotation_tier` gene attribute.
