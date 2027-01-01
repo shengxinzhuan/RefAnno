@@ -18,7 +18,7 @@ RefAnno 是一个多证据基因结构整合与代表转录本选择工具。它
 
 ## ⚠️ 1.5.0 重要更新：跑完到底看哪个文件？
 
-很多用户直接拿 `final.gff3` 去做下游分析和基准评测。从 **v1.5.0** 起，`final.gff3` 就是**完整的保留基因集（高置信 + 弱支持）**，与基准评测口径完全一致——不会再出现“论文/评测用的是合并集，用户默认拿到的却只有高置信子集”的口径错位。
+在 1.4.x 里，想看全部保留结果得同时打开 `final.gff3` 和 `weak.gff3` 两个文件，用起来不方便。从 **v1.5.0** 起，默认主结果 **`final.gff3` 统一存放全部保留基因**（高置信层 + 弱支持层），拿到手就能直接做下游分析；想单独用更严格的高置信子集，再取 `high_confidence.gff3` 即可。
 
 | 文件 | 里面装的是什么 | 什么时候用它 |
 |---|---|---|
@@ -29,8 +29,8 @@ RefAnno 是一个多证据基因结构整合与代表转录本选择工具。它
 | `high_confidence.proteins.faa` / `weak.proteins.faa` | 两个子集各自的蛋白序列 | 对应子集使用 |
 
 **老用户升级一句话对照（1.4.x → 1.5.0）：**
-- 以前你直接用旧 `final.gff3`（纯高置信）做下游 → 现在改用 **`high_confidence.gff3`** 即可（文件内容完全一致，只多了 `annotation_tier` 标签）。
-- 以前你要手工合并 `final.gff3 + weak.gff3`（比如跑完整评测）→ 现在**直接用 `final.gff3` 就行**，不用自己拼了。
+- 以前你只想要高置信结果、直接读 `final.gff3` → 现在改读 **`high_confidence.gff3`** 即可（还是原来的那批基因，只多了 `annotation_tier` 标签）。
+- 以前你要把 `final.gff3` 和 `weak.gff3` 两个文件合起来才凑齐全部结果 → 现在**直接读一份 `final.gff3` 就行**，不用自己合并了。
 - `weak.gff3` 含义不变，两个子集互不重叠、加起来正好等于 `final.gff3`。
 
 **怎么在 GFF 里自己筛？** 每个基因（`gene` 行）都写了 `annotation_tier` 标签：
@@ -178,7 +178,7 @@ RefAnno 不打“一锅端”的总分，而是分三步把问题拆开回答：
 ### 平时最常用的 6 个
 | 文件 | 用途 |
 |---|---|
-| `final.gff3` / `final.proteins.faa` | **主结果**（全部保留基因及对应蛋白） |
+| `final.gff3` / `final.proteins.faa` | **主结果**（全部保留基因及其对应蛋白序列，开箱即用） |
 | `high_confidence.gff3` / `high_confidence.proteins.faa` | 高置信子集（只想用最稳的那批时拿它） |
 | `weak.gff3` / `weak.proteins.faa` | 弱支持子集（单独复查或补充分析） |
 | `qc_report.html` | 离线质量报告，浏览器直接打开：看证据分布、输入集命运、风险 Top 50、异常 BAM 提醒 |
@@ -347,4 +347,4 @@ python -m unittest discover -v
 
 RefAnno 采用 **MIT License**（详见 `LICENSE`）。
 - 运行 `refanno --citation` 查看引用说明；仓库根目录的 `CITATION.cff` 支持 Zenodo 自动生成版本 DOI。
-- 在文章中使用本软件时，请注明软件版本号（1.5.0 起输出 `final.gff3` 为完整保留集）；RefAnno 论文正在整理中，发表后请一并引用。
+在文章中使用本软件时，请注明所用软件版本号。RefAnno 论文正在整理中，发表后请一并引用。
