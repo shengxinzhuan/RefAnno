@@ -1,10 +1,8 @@
 **Language:** [中文](README.md) | [English](README_EN.md)
 
-# RefAnno
+# RefAnno: Multi-source Gene Structure Integration and Representative Transcript Refinement
 
-**You ran five gene predictors and got five different gene sets. Which one do you trust?** RefAnno reconciles multiple candidate annotations into one clean protein-coding gene set where every gene has a transparent, evidence-backed reason for being kept and for its chosen isoform.
-
-RefAnno integrates multiple GFF3/GTF prediction sets, short-read RNA-seq BAMs, close-relative proteins and (optionally) PacBio Iso-seq long reads into a single coherent gene-model GFF3.
+> **What this tool does, in one sentence:** RefAnno integrates multiple candidate gene predictions (GFF3/GTF) — optionally combined with short-read RNA-seq, homologous proteins and PacBio Iso-seq — into one coherent, evidence-checked **protein-coding gene set** (main output: `final.gff3`), recording why each gene was retained and why its representative transcript was chosen. It integrates and refines candidate gene models; **it does not invent new genes from scratch**.
 
 **RefAnno is a good fit if you:**
 - Have several conflicting gene sets (e.g., ANNEVO, Helixer, Tiberius, BRAKER, EGAPx, EviAnn, miniprot) and do not know which to keep;
