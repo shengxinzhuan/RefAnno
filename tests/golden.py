@@ -8,7 +8,8 @@ from pathlib import Path
 from tests.synthetic import build_multiexon, build_single_exon
 
 STABLE_FILES = [
-    "final.gff3", "final.proteins.faa", "weak.gff3", "weak.proteins.faa", "dropped.gff3",
+    "final.gff3", "final.proteins.faa", "high_confidence.gff3", "high_confidence.proteins.faa",
+    "weak.gff3", "weak.proteins.faa", "dropped.gff3",
     "review.gff3", "conflicting_models.gff3", "gene_confidence.bed", "curation_sites.bed",
     "supporting_junctions.bed", "decision_events.tsv", "junction_evidence.tsv", "changes.tsv",
     "family_rescues.tsv", "input_fates.tsv", "evidence_profile.tsv", "feature_counts.tsv",

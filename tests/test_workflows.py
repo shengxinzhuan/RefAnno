@@ -53,8 +53,8 @@ class WorkflowTests(unittest.TestCase):
             rows = list(reader)
         with (outdir / "summary.json").open() as handle:
             summary = json.load(handle)
-        self.assertEqual(summary["refanno_version"], "1.4.1")
-        self.assertEqual(summary["output_schema_version"], "1.4")
+        self.assertEqual(summary["refanno_version"], "1.5.0")
+        self.assertEqual(summary["output_schema_version"], "1.5")
         return rows, summary
 
     def read_tsv(self, path):
@@ -64,8 +64,8 @@ class WorkflowTests(unittest.TestCase):
     def assert_manifest(self, outdir):
         manifest = json.loads((outdir / "run_manifest.json").read_text())
         self.assertEqual(manifest["status"], "completed")
-        self.assertEqual(manifest["refanno_version"], "1.4.1")
-        self.assertEqual(manifest["output_schema_version"], "1.4")
+        self.assertEqual(manifest["refanno_version"], "1.5.0")
+        self.assertEqual(manifest["output_schema_version"], "1.5")
         self.assertTrue(manifest["inputs"])
         self.assertTrue(all(len(record["sha256"]) == 64 for record in manifest["inputs"]))
         for record in manifest["inputs"]:
@@ -76,6 +76,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertGreaterEqual(record["mapq_pass_reads"], record["spliced_reads"])
         output_names = {record["path"] for record in manifest["outputs"]}
         self.assertIn("final.gff3", output_names)
+        self.assertIn("high_confidence.gff3", output_names)
         self.assertIn("decision_events.tsv", output_names)
         self.assertIn("junction_evidence.tsv", output_names)
         self.assertIn("qc_report.html", output_names)
@@ -159,12 +160,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(summary["weak_genes"], 1)
         weak_id = by_source["setA|dup1.t1"]["gene_id"]
         final_gff = (outdir / "final.gff3").read_text()
+        hc_gff = (outdir / "high_confidence.gff3").read_text()
         weak_gff = (outdir / "weak.gff3").read_text()
+        # final.gff3 is the complete retained set (high-confidence + weak)
         self.assertIn(f"ID={weak_id};", weak_gff)
-        self.assertNotIn(f"ID={weak_id};", final_gff)
+        self.assertIn(f"ID={weak_id};", final_gff)
+        self.assertNotIn(f"ID={weak_id};", hc_gff)
         self.assertIn(by_source["setA|short.t1"]["gene_id"], final_gff)
+        self.assertIn(by_source["setA|short.t1"]["gene_id"], hc_gff)
         self.assertIn(f">{weak_id}-T1", (outdir / "weak.proteins.faa").read_text())
-        self.assertNotIn(f">{weak_id}-T1", (outdir / "final.proteins.faa").read_text())
+        self.assertIn(f">{weak_id}-T1", (outdir / "final.proteins.faa").read_text())
+        self.assertNotIn(f">{weak_id}-T1", (outdir / "high_confidence.proteins.faa").read_text())
+        self.assertIn("annotation_tier=weak", final_gff)
+        self.assertIn("annotation_tier=high_confidence", hc_gff)
+        def gene_ids(text):
+            return {ln.split("\t")[8].split(";")[0][3:] for ln in text.splitlines()
+                    if not ln.startswith("#") and len(ln.split("\t")) == 9 and ln.split("\t")[2] == "gene"}
+        self.assertEqual(len(gene_ids(final_gff)), summary["genes"])
+        self.assertEqual(len(gene_ids(hc_gff)), summary["final_genes"])
+        self.assertEqual(len(gene_ids(weak_gff)), summary["weak_genes"])
+        self.assertEqual(gene_ids(final_gff), gene_ids(hc_gff) | gene_ids(weak_gff))
 
     def test_unrelated_adjacent_models_do_not_share_family_evidence(self):
         build_single_exon(self.root, related_duplicates=False)
@@ -422,12 +437,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_version(self):
         result = self.run_command([sys.executable, str(self.script), "--version"])
-        self.assertEqual(result.stdout.strip(), "RefAnno 1.4.1")
+        self.assertEqual(result.stdout.strip(), "RefAnno 1.5.0")
 
     def test_citation(self):
         result = self.run_command([sys.executable, str(self.script), "--citation"])
         self.assertIn("github.com/shengxinzhuan/RefAnno", result.stdout)
-        self.assertIn("RefAnno 1.4.1", result.stdout)
+        self.assertIn("RefAnno 1.5.0", result.stdout)
 
 
 if __name__ == "__main__":

@@ -343,8 +343,8 @@ def write_review_qc(outdir, winners, models, records, relations, genome, args,
         tier_rows.append((f"<b>{_h(key)}</b>", f"{final_n:,}", f"{weak_n:,}"))
     sections.append(
         "<h3>2.6 final/weak 分层 × 证据等级</h3>"
-        '<p class="dim">final 层：直接证据或多集合共识；weak 层：family_indirect、annotation_only、'
-        'untested 且非共识，写入 weak.gff3。</p>'
+        '<p class="dim">高置信层（high_confidence）：直接证据或多集合共识；weak 层：family_indirect、annotation_only、'
+        'untested 且非共识）。final.gff3 包含全部保留基因（高置信+weak）；高置信子集见 high_confidence.gff3，weak 子集见 weak.gff3。</p>'
         + _table(["Evidence class", "Final tier", "Weak tier"], tier_rows))
 
     splice_active = bool(getattr(args, "splice_scores", None) or getattr(args, "minisplice", None))
@@ -1017,10 +1017,13 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
     source_rows = []
     with open(os.path.join(args.outdir, "final.gff3"), "w") as gff, \
             open(os.path.join(args.outdir, "final.proteins.faa"), "w") as proteins, \
+            open(os.path.join(args.outdir, "high_confidence.gff3"), "w") as hc_gff, \
+            open(os.path.join(args.outdir, "high_confidence.proteins.faa"), "w") as hc_proteins, \
             open(os.path.join(args.outdir, "weak.gff3"), "w") as weak_gff, \
             open(os.path.join(args.outdir, "weak.proteins.faa"), "w") as weak_proteins, \
             open(os.path.join(args.outdir, "decision_report.tsv"), "w", newline="") as report:
         gff.write("##gff-version 3\n")
+        hc_gff.write("##gff-version 3\n")
         weak_gff.write("##gff-version 3\n")
         fields = ["gene_id", "transcript_id", "role", "chrom", "start", "end", "strand", "source_model",
                   "structure_status", "evidence_class", "structure_coverage", "junctions_supported", "junctions_total",
@@ -1042,12 +1045,16 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 iso_loci += 1
             tier = output_tier(winner)
             support = junction_support(sj, model)
-            out_gff, out_proteins = (gff, proteins) if tier == "final" else (weak_gff, weak_proteins)
+            # Main output final.gff3 holds ALL retained genes (high-confidence + weak);
+            # high_confidence.gff3 and weak.gff3 hold the non-overlapping subsets.
+            subset_gff, subset_prot = (hc_gff, hc_proteins) if tier == "final" else (weak_gff, weak_proteins)
+            target_pairs = ((gff, proteins), (subset_gff, subset_prot))
             qualifiers = bool(getattr(args, "gff_qualifiers", False))
             gene_attrs = [("ID", gene_id), ("gene_biotype", gene_biotype(model) if qualifiers else "protein_coding"),
                           ("support", "+".join(sorted(winner["sources"]))),
                           ("source_model", model.source_model), ("reason", winner["reason"]),
                           ("selection", winner["selection"]), ("structure_status", model.structure_status),
+                          ("annotation_tier", "high_confidence" if tier == "final" else "weak"),
                           ("evidence_class", winner["evidence_class"]),
                           ("structure_coverage", f"{model.structure_coverage:.3f}"),
                           ("junctions_supported", model.junctions_supported),
@@ -1072,8 +1079,9 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
                 gene_attrs.append(("flag_review", ",".join(sorted(set(model.review)))))
             if qualifiers:
                 gene_attrs.extend(gff_qualifiers(model, support))
-            out_gff.write(model_row(model, "gene", model.exons[0][0], model.exons[-1][1], gene_attrs) + "\n")
-            write_transcript(out_gff, out_proteins, model, gene_id, 1, genome, "primary", model.iso_support)
+            for _g, _p in target_pairs:
+                _g.write(model_row(model, "gene", model.exons[0][0], model.exons[-1][1], gene_attrs) + "\n")
+                write_transcript(_g, _p, model, gene_id, 1, genome, "primary", model.iso_support)
             transcript_count += 1
             records[model.key] = {
                 "gene_id": gene_id, "transcript_id": f"{gene_id}-T1", "outcome": "primary",
@@ -1118,7 +1126,8 @@ def write_outputs(winners, dropped, relations, models, sj, iso, genome, args,
             for rank, (alternative, support) in enumerate(alternatives, 2):
                 retained.add(alternative.key)
                 alternative.output_id = gene_id
-                write_transcript(out_gff, out_proteins, alternative, gene_id, rank, genome, "alternative", support)
+                for _g, _p in target_pairs:
+                    write_transcript(_g, _p, alternative, gene_id, rank, genome, "alternative", support)
                 transcript_count += 1
                 if alternative.conflict_reattach:
                     alt_reason, alt_selection = "locus_conflict_reattach", "evidence_gated_reattach"

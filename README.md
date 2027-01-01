@@ -1,575 +1,350 @@
 # RefAnno
 
-**RefAnno: multi-evidence gene structure refinement and representative annotation.**
+**多套基因注释跑完了，到底该信哪一版？RefAnno 帮你把多套预测整合成一套“结构可靠、每颗基因都交代得清来历”的注释。**
 
-RefAnno 是一个独立的基因结构注释修订工具。它整合多套 GFF3/GTF、二代 RNA-seq、同源蛋白和可选 Iso-seq，分别完成结构评估、基因保留和代表转录本选择。目标不是拼接最长模型，而是得到结构可信、证据来源清楚、表达具有代表性的基因注释。
+RefAnno 是一个多证据基因结构整合与代表转录本选择工具。它把多套预测 GFF3/GTF、二代 RNA-seq、近缘物种蛋白，以及可选的 Iso-seq 长读长放在一起裁决，输出一套干净、可追溯的蛋白编码基因注释。
 
-RefAnno 评估和修订输入模型，不从零创建新基因。局部共识目前用于可选的 UTR 修订，不改变 CDS；蛋白证据用于评估和保留模型，也不自动创建新基因。
+**它特别适合你，如果：**
+- 手头有好几套注释（比如 ANNEVO、Helixer、Tiberius、BRAKER、EGAPx、EviAnn、miniprot……），互相之间对不上，不知道留哪套；
+- 不想用“黑箱打分”或“谁票多谁赢”来拼注释，而是希望每颗基因为什么留下、为什么选这条转录本，都能查得到证据；
+- 想把自动整合和 **人工审校（如 GSAman）** 接起来：机器先筛出该看的风险位点，人只改该改的，改完再并回自动结果。
 
-## 默认输入
+**三条底线：**
+1. **绝不凭空造基因**：输出的每一颗基因都来自你的输入候选模型；绝不把不相关的片段拼成新基因。
+2. **不靠“长就是好”**：代表选择**不给外显子数多、UTR 长、CDS 长加分**，优先看真实证据。
+3. **同源蛋白只用来“留”和“排”，不替错链作证**：蛋白比对支持保留和排序，但绝不会为错误的内含子剪接位点背书。
 
-常规运行只需要：
+---
 
-- 一套或多套 GFF3/GTF；
-- 基因组 FASTA；
-- 二代 RNA-seq BAM；
-- 同源蛋白 FASTA。
+## ⚠️ 1.5.0 重要更新：跑完到底看哪个文件？
 
-二代 BAM 会自动用于 junction 提取、CDS 覆盖度和平均深度计算。蛋白 FASTA 会自动完成基因组比对并参与模型裁决，不需要准备中间文件。
+很多用户直接拿 `final.gff3` 去做下游分析和基准评测。从 **v1.5.0** 起，`final.gff3` 就是**完整的保留基因集（高置信 + 弱支持）**，与基准评测口径完全一致——不会再出现“论文/评测用的是合并集，用户默认拿到的却只有高置信子集”的口径错位。
 
-**Iso-seq 是可选输入，不是运行前提。** 没有 Iso-seq 时，RefAnno 正常完成注释整合、蛋白/RNA-seq 裁决和主代表输出。
+| 文件 | 里面装的是什么 | 什么时候用它 |
+|---|---|---|
+| **`final.gff3`** | **全部保留基因（高置信 + 弱支持合并）** | **首选主结果**：下游分析、与竞品对比、论文级评测都直接用它 |
+| `high_confidence.gff3` | 仅**高置信**子集（有独立直接证据或多源链共识） | 你想要“最稳、宁缺毋滥”的子集时用它（= 1.4.x 旧版的 `final.gff3`） |
+| `weak.gff3` | 仅**弱支持**子集（仅凭家族间接证据、可信来源单独保留等） | 想单独查看或额外核查这些基因时用它 |
+| `final.proteins.faa` | `final.gff3` 全部转录本翻译的蛋白 | 对应主结果的蛋白序列 |
+| `high_confidence.proteins.faa` / `weak.proteins.faa` | 两个子集各自的蛋白序列 | 对应子集使用 |
+
+**老用户升级一句话对照（1.4.x → 1.5.0）：**
+- 以前你直接用旧 `final.gff3`（纯高置信）做下游 → 现在改用 **`high_confidence.gff3`** 即可（文件内容完全一致，只多了 `annotation_tier` 标签）。
+- 以前你要手工合并 `final.gff3 + weak.gff3`（比如跑完整评测）→ 现在**直接用 `final.gff3` 就行**，不用自己拼了。
+- `weak.gff3` 含义不变，两个子集互不重叠、加起来正好等于 `final.gff3`。
+
+**怎么在 GFF 里自己筛？** 每个基因（`gene` 行）都写了 `annotation_tier` 标签：
+- `annotation_tier=high_confidence`：高置信；
+- `annotation_tier=weak`：弱支持。
+筛选子集时按 `gene` 行标签及其下属转录本过滤即可，或者直接读现成的 `high_confidence.gff3` / `weak.gff3` 更省事。
+
+---
 
 ## 安装
+
+### 方式一：Conda + pip（推荐，两分钟）
 
 ```bash
 conda env create -f environment.yml
 conda activate refanno
 python -m pip install --no-deps .
-refanno --version
+refanno --version    # 应显示 RefAnno 1.5.0
 ```
 
-环境包含 Python、`pysam` 和 `miniprot`。最后一步安装 RefAnno 包和 `refanno` 命令，`--no-deps` 避免 pip 重复安装 conda 已管理的依赖。
+环境自带 Python、`pysam` 和 `miniprot`；最后一步加 `--no-deps` 是为了不让 pip 重复装 Conda 已经管好的依赖。不想装包也可以在源码目录直接跑 `python3 RefAnno.py` 或 `python3 -m refanno`，完全等价。
 
-也可以用容器（镜像随版本 tag 自动构建到 `ghcr.io/shengxinzhuan/refanno`）：
+### 方式二：Docker 容器
 
 ```bash
-docker run --rm -v "$PWD":/data ghcr.io/shengxinzhuan/refanno:1.4.1 --version
+docker pull ghcr.io/shengxinzhuan/refanno:1.5.0
+docker run --rm -v "$PWD":/data -w /data ghcr.io/shengxinzhuan/refanno:1.5.0 --version
 ```
 
-## 快速开始
+### 依赖清单
+- Python ≥ 3.8、`pysam`；
+- `miniprot`（给了 `--proteins` 蛋白 FASTA 时自动调它比对）；
+- 可选：`minisplice`（剪接位点序列校验，需自己编译，见下文）。
+
+---
+
+## 快速上手：3 步跑起来
+
+### 场景 A：常规情况（有 RNA-seq，推荐默认跑法）
+
+你只要准备 4 样东西：**多套候选 GFF、基因组 FASTA、二代 RNA-seq BAM、近缘物种蛋白 FASTA**。
 
 ```bash
 refanno \
-  --set setA=A.gff3 \
-  --set setB=B.gff3 \
-  --set setC=C.gff3 \
+  --set annevo=ANNEVO.gff3 \
+  --set helixer=Helixer.gff3 \
+  --set egapx=EGAPx.gff3 \
+  --set miniprot=miniprot.gff3 \
   --genome genome.fa \
   --bam RNA.sorted.bam \
-  --proteins related_proteins.faa \
+  --proteins close_relative_proteins.faa \
   --threads 16 \
   --outdir RefAnno_out
 ```
 
-`--set` 和 `--bam` 都可以重复使用。多套 BAM 的证据会合并计算。也可以不安装包，直接在源码目录使用 `python3 RefAnno.py` 或 `python3 -m refanno`，三者调用同一套实现。
+- `--set` 和 `--bam` 都能写多次，多套 BAM 的证据自动合并计算。
+- BAM 用**坐标排序后的比对文件**即可，RefAnno 自动提 junction 和 CDS 深度，不需要你先准备 junction 表。
+- 蛋白 FASTA 也不用先比对，程序自动调 `miniprot`（结果按指纹缓存，换输入自动重跑）。
 
-有 Iso-seq 时，在默认命令上增加：
+跑完先打开 **`RefAnno_out/qc_report.html`**（浏览器直接看，不用联网），主结果拿 **`RefAnno_out/final.gff3`**。
+
+### 场景 B：没有 RNA-seq（纯预测 + 同源蛋白整合）
+
+不加 `--bam` 就能跑：
 
 ```bash
-  --isoseq isoseq.bam \
-  --utr-consensus
+refanno \
+  --set A=A.gff3 --set B=B.gff3 --set C=C.gff3 \
+  --genome genome.fa \
+  --proteins close_relative_proteins.faa \
+  --threads 16 \
+  --outdir RefAnno_out
 ```
 
-没有 Iso-seq 时不需要这两个参数，也不影响主流程。
+- Iso-seq 是**可选加分项，不是前提**：有全长转录本时加 `--isoseq isoseq.bam`（可选再加 `--utr-consensus` 修 UTR，CDS 不动）。
+- 没有 RNA 又想给剪接位点做一道序列校验，可另配 `--minisplice`（见下文“可选增强”）。
 
-## 三层裁决
+### 场景 C：结果想接人工审校（GSAman）再改一轮
 
-RefAnno 不再把蛋白、RNA、外显子数和 UTR 混入一个无法解释的总分，而是分别回答三个问题。
+RefAnno 和 [GSAman](https://github.com/CJ-Chen/GSAman)（本地化、所见即所得的基因结构人工校准工具）已经打通双向衔接：**RefAnno 先帮你挑出“最值得人看”的位点，人只改这些位点，改完再导回 RefAnno。**
 
-### 1. 结构是否可信
+**第一步：RefAnno → GSAman（一键导入人工编辑）**
 
-程序逐个评估 CDS 内含子和转录本完整链：
+```bash
+cp RefAnno_out/final.gff3 RefAnno_out/final.gsaman.gff3
+```
+1. 把 `final.gsaman.gff3` 导入 GSAman（GSAman 靠 `.gsaman` 后缀识别可编辑模式）；
+2. 同时载入基因组 FASTA、这次用的 RNA-seq BAM；
+3. 载入 **`curation_sites.bed`** —— 这是你的**人工任务清单**：只列需要复查的基因，已按风险从高到低排好序，名字里写明首要问题（如 `internal_stop`、`homology_only`），从上往下逐个跳转改就行；
+4. 可选再拖入 `supporting_junctions.bed`（看真实剪接位点支持）和 `gene_confidence.bed`（按证据等级上色的全局底色轨道）。
 
-- 二代 unique junction 达到 `--min-sj`，或 Iso-seq junction 达到 `--min-isoform-molecules`，该 junction 记为已支持。
-- `junctions_supported / junctions_total` 给出已支持 CDS junction 的比例。
-- `structure_coverage` 多外显子模型为已支持 junction 比例，单外显子模型为 CDS 覆盖度。
-- `canonical_junctions` 记录符合基因组剪接 motif 的 junction 数；它与 reads 支持分开报告。
-- `complete_cds` 检查完整密码子框架、起始和终止密码子以及内部终止子。
+颜色一眼看懂：`红` = 含内部终止子（最先看）；`绿` = Iso-seq 精确支持或二代完整支持且无复查标记；`黄` = 二代部分支持；`橙` = 仅凭同源蛋白或家族间接证据保留。分数是 0–1000 置信度（证据等级基础分 900/800/550/400/300/200，每个不支持 junction 扣 30、每个复查标记扣 50，内部终止子直接压到 50）。
 
-`structure_status` 的含义：
+**第二步：GSAman → RefAnno（人工改完回导合并）**
 
-| 状态 | 含义 |
+在 GSAman 里改完导出 GFF3（例如 `curated.gff3`），作为一个输入集重新喂回 RefAnno，跟其他自动预测一起跑链共识精修：
+
+```bash
+refanno --set curated=curated.gff3 --set annevo=ANNEVO.gff3 --set egapx=EGAPx.gff3 \
+  --genome genome.fa --proteins close_relative_proteins.faa \
+  --trusted-set curated --threads 16 --outdir RefAnno_out_v2
+```
+
+加上 `--trusted-set curated` 表示这个人工校准集的单源模型允许直接保留；**它只影响“留不留”，在代表排序时依然压不过有直接 RNA/蛋白实验证据的模型**。不想给特殊保留待遇就不加 `--trusted-set`，按普通输入集参与裁决。
+
+---
+
+## RefAnno 是怎么帮你做决定的（三分钟看懂原理）
+
+RefAnno 不打“一锅端”的总分，而是分三步把问题拆开回答：
+
+### 第 1 步：这个模型的结构可不可信？（只标记，不乱杀）
+逐个 CDS 内含子核对证据：
+- 二代 BAM 里 unique reads ≥ `--min-sj`（默认 3），或 Iso-seq 分子数 ≥ `--min-isoform-molecules`（默认 2），这个 junction 算有支持；
+- 用 `structure_status` 标出状态：`exact_isoseq`（Iso-seq 完整链达标）、`supported`（全部 CDS junction 有支持）、`sequence_supported`（无 RNA 时剪接位点序列分达标）、`partial`（部分支持）、`unsupported`（有 RNA 但没支持上）、`untested`（没 RNA 可评）。
+
+**关键原则**：结构状态主要用来给代表排序，**不会因为结构标了 `partial` 就单独把基因删掉**——它还可能靠多源一致或蛋白证据留下来。
+
+### 第 2 步：这个基因该不该留？（明确证据门控）
+满足下面**任意一条**就保留：
+1. **多源一致**：完全相同的 CDS 内含子链得到 **≥2 套**输入支持；
+2. **RNA 证据门控**：单源模型想通过 RNA 留下，多外显子模型要求**全部** CDS junction 都有支持（不能只有零星几个 junction）；单外显子模型要求 CDS 平均深度 ≥ `--rna-gate-min-depth`（默认 20×）。Iso-seq 精确链达标直接过门。这道门挡掉的是“零星比对造成的假结构”；
+3. **同源蛋白门控**：同链蛋白命中同时满足 **一致性 ≥ 0.3、命中覆盖模型 CDS ≥ 0.5、覆盖查询蛋白 ≥ 0.5**，且模型无内部终止子。绝不把多条不同蛋白的碎片拼起来凑覆盖；
+4. **可信来源**：默认 `egapx`、`eviann`（含别名 `e`）在默认可信名单里，可用 `--trusted-set NAME` 添加自己的可信来源。**注意**：可信源只保证“能留下”，排序时不会压过有直接实验证据的模型。不需要时可指定参数覆盖（如只保留你想要的源）；
+5. **串联重复家族救援**：真正的串联多拷贝基因不会因为多重比对分摊了 reads 就被整窝端掉。满足几何条件（间距 ≤20 kb、CDS 长度比 ≤1.8、外显子区块数差 ≤1）且蛋白足够相似（全局相似度 ≥0.7）的相关拷贝可以共享**家族级**证据（同源蛋白、多重比对深度 ≥5 或 ≥3 倍阈值的多重 junction）；**但 unique reads、unique junction 和 Iso-seq 精确链绝不跨拷贝共享**，各算各的。串联成员**只标记、绝不合并删除**。
+
+### 第 3 步：同座位留哪条当“主代表”？（严格证据层级）
+发生冲突时（同链、CDS 双向重叠 > `--conflict-overlap` 默认 0.3；取双向比例较大者，避免嵌套短基因误删），按固定优先级选主代表：
+
+**Iso-seq 精确链 ＞ 二代 RNA 支持链 ＞ 直接蛋白支持 ＞ 串联家族支持 ＞ 多源一致 ＞ 可信来源**
+
+同一层级里再依次看 CDS 完整性（`complete_cds`）、结构覆盖度、Iso-seq 分子数、CDS 深度与覆盖度。**不看谁外显子多、谁 UTR 长、谁 CDS 更长。**
+
+- **有用的落选链会“补挂”回来**：有些同座位落选结构其实是真实的可变剪接。只要满足多外显子、ORF 完整且 CDS ≥150 bp（`--reattach-min-cds`）、全部 junction 有 RNA 支持或有独立蛋白支持、通过替代链结构检查，就挂回获胜基因当备选转录本——**不新增基因、不动主代表**。每基因最多挂 2 条（`--reattach-max-per-gene`），默认每基因最多输出 3 条转录本（`--max-isoforms`，可设 1 关闭全部替代链）。
+- **反义基因不互相残杀**：冲突只判同链重叠，反义链基因不会因为重叠被删掉。
+
+每个结果里有两个好读的标签：
+- `reason`（为什么留下它）：如 `2set_chain_consensus`、`unique_with_protein`、`tandem_family_support`；
+- `selection`（为什么选它当代表）：如 `rna_structure_depth`、`protein_coverage`、`isoseq_chain_abundance`。
+
+---
+
+## 输出目录文件速查（按用途分好了，不用全看）
+
+### 平时最常用的 6 个
+| 文件 | 用途 |
 |---|---|
-| `exact_isoseq` | 完整 CDS 剪接链达到 Iso-seq 分子数要求 |
-| `supported` | 全部 CDS junction 已支持，或单外显子模型达到覆盖度和深度要求 |
-| `sequence_supported` | 没有 RNA 数据，但全部 CDS 内含子的供体/受体位点通过 minisplice 序列校验 |
-| `partial` | 有部分 RNA 证据，但完整结构未全部得到支持 |
-| `unsupported` | 有 RNA 数据，但该模型未得到结构支持 |
-| `untested` | 没有 RNA 数据，无法评价转录结构 |
+| `final.gff3` / `final.proteins.faa` | **主结果**（全部保留基因及对应蛋白） |
+| `high_confidence.gff3` / `high_confidence.proteins.faa` | 高置信子集（只想用最稳的那批时拿它） |
+| `weak.gff3` / `weak.proteins.faa` | 弱支持子集（单独复查或补充分析） |
+| `qc_report.html` | 离线质量报告，浏览器直接打开：看证据分布、输入集命运、风险 Top 50、异常 BAM 提醒 |
+| `decision_report.tsv` | 逐转录本裁决明细表：结构状态、证据等级、ORF 状态、保留原因 `reason`、代表依据 `selection`、复核标签 `review` 等 |
 
-结构状态用于主代表排序，不会单独删除基因。一个模型可以结构仍为 `partial`，但因多集合一致或同源蛋白支持而保留，并在结果中明确标记。
+### 去 IGV 看图或接人工审校用
+- `review.gff3`：建议重点人工看一眼的模型；
+- `supporting_junctions.bed`：最终代表模型获支持的 junction（直接对照 BAM 看）；
+- `curation_sites.bed`：按风险排好序的人工矫正任务清单（GSAman / IGV 通用）；
+- `gene_confidence.bed`：全部最终基因的置信度底色轨道（BED9 itemRgb）。
 
-### 2. 基因是否保留
+### 想追溯“这颗基因为什么长这样”
+- `decision_events.tsv`：每个输入模型最终成了主代表、备选转录本还是被汰（含原因与关联模型）；
+- `evidence_sources.tsv`：一行一个“转录本 × 证据来源”，直接查哪套 GFF、哪个 BAM、哪条蛋白支持了它；
+- `evidence_profile.tsv`：每个模型的位点编号、分层、冲突胜负、biotype、逐 BAM 支持内含子数、最低 CDS 深度，以及串联融合/旁系嵌合候选标记（**只标记提醒复查，不自动删除**）；
+- `junction_evidence.tsv`：逐 junction 的 unique/multi reads、Iso-seq 分子数和 motif；
+- `input_fates.tsv`、`family_rescues.tsv`、`changes.tsv`（UTR 修订记录）、`feature_counts.tsv`；
+- `summary.json`：汇总统计（`genes` = `final.gff3` 总基因数，`final_genes` = 高置信子集数，`weak_genes` = 弱支持子集数，与 `decision_report.tsv` 的 `output_tier` 列对应）；
+- `run_manifest.json`：完整运行审计单——命令行、全部参数、软件版本、分阶段耗时、峰值内存，以及每个输入输出文件的大小和 SHA256。**审稿或复查别人能不能复现，看这个文件最省事。**
 
-多套注释中，同一 CDS 剪接链得到至少两个输入集合支持时可以保留。非可信集合中的单套模型满足以下任一条件也可保留：
+### 常用可调参数（默认值都已按基准调好，一般不用动）
+| 参数 | 默认 | 干什么用 |
+|---|---|---|
+| `--threads` | 4 | 线程数（建议按机器核数给 8–16） |
+| `--trusted-set NAME` | — | 把指定输入集加入可信保留名单（默认可信为 `egapx`、`eviann`、`e`） |
+| `--max-isoforms` | 3 | 每基因最多输出几条转录本（1–3；设 1 只出主代表） |
+| `--min-sj` | 3 | 二代 junction 记为支持所需的 unique reads 数 |
+| `--min-isoform-molecules` | 2 | Iso-seq 支持所需分子数 |
+| `--min-protein-identity` | 0.3 | 蛋白门控最低序列一致性 |
+| `--min-protein-coverage` | 0.5 | 蛋白门控最低 CDS 覆盖比例 |
+| `--min-protein-query-coverage` | 0.5 | 蛋白门控最低查询蛋白覆盖比例 |
+| `--rna-gate-min-depth` | 20 | 单源单外显子凭 RNA 保留的最低 CDS 深度 |
+| `--conflict-overlap` | 0.3 | 同链判冲突的最大双向 CDS 重叠阈值 |
+| `--id-prefix` | `REFA` | 输出基因 ID 前缀（默认生成 `REFA000001` 形式） |
+| `--gff-qualifiers` | 关 | 在 GFF gene 行追加 `biotype`、`pseudo`、`partial`、非经典剪接数等属性（默认关闭以保持通用提交兼容性） |
+| `--utr-consensus` | 关 | 有 Iso-seq 时用局部主导长读链修 UTR（不动 CDS） |
+| `--citation` | — | 打印引用格式后退出 |
 
-1. 有达到阈值的二代 junction、CDS 深度或 Iso-seq 完整链支持（需通过 RNA 证据门控，见下）；
-2. 有合格的同源蛋白支持；
-3. 输入集合通过 `--trusted-set NAME` 指定为可信集合；
-4. 符合重复家族的间接证据保留规则。
+完整参数随时看 `refanno --help`。基准测试专用的消融开关（`--no-rna-gate`、`--no-family-rescue`、`--no-conflict-reattach`、`--keep-locus-conflicts`、`--uniform-source-weights`、`--no-splice-scores`、`--rank-by-source-weight`）默认全部关闭，正常用户无需开启。
 
-凭 RNA 证据保留单源模型时还有一道精确率门控：零星短读长比对（个别 junction、低深度覆盖）常把结构有误的单源模型顶成 `unique_with_evidence`。门控要求多外显子模型的全部 CDS junction 都有支持，单外显子模型的 CDS 深度不低于 `--rna-gate-min-depth`（默认 20）；Iso-seq 精确链本身就是强证据，直接放行。`--no-rna-gate` 可关闭门控恢复旧行为。
+---
 
-`egapx`、`eviann` 和 `e` 默认可信，其他集合可用 `--trusted-set` 加入。可信集合只影响保留，不会直接压过具有实验证据的冲突模型。
+## 可选增强：minisplice 剪接位点序列校验
 
-蛋白支持的默认门槛：
-
-- 命中与模型同链，`Identity ≥ 0.3`；
-- 同一条蛋白命中对模型 CDS 碱基覆盖比例 ≥0.5；
-- 命中区间对查询蛋白长度覆盖比例 ≥0.5；
-- 模型没有内部终止子。
-
-可通过以下参数调整：
-
-```text
---min-protein-identity 0.3
---min-protein-coverage 0.5
---min-protein-query-coverage 0.5
-```
-
-多条不同蛋白的局部命中不会拼接成“完整覆盖”。蛋白证据可以保留一个缺乏 RNA 支持的基因，但不能替错误 junction 提供结构支持。
-
-**`--proteins` 应使用独立来源的蛋白**（近缘物种、Swiss-Prot 等），不要用同一基因组自身或其另一单倍型预测得到的蛋白。后者与输入模型完全相同，蛋白支持会退化为"预测器自己确认自己"，无法区分真实基因和假基因/转座子 ORF。若蛋白命中中一致性为 1.0 的比例超过 30%，RefAnno 会在运行时给出警告。
-
-### 3. 哪条是代表转录本
-
-对同座位的冲突结构，RefAnno 优先使用直接实验证据，再考虑间接证据：
-
-1. Iso-seq 完整链；
-2. 二代 RNA 支持；
-3. 直接蛋白支持；
-4. 重复家族支持；
-5. 多集合结构一致；
-6. 可信输入来源。
-
-同一证据层级内，依次比较 CDS 完整性、结构覆盖、Iso-seq 分子数、CDS 深度和覆盖度。蛋白保留通道使用蛋白 CDS 覆盖、查询蛋白覆盖和一致性；输入集合数量和权重只用于后续排序。
-
-**外显子数、UTR 长度和 CDS 长度不再额外加分，CDS 长度也不作为平分时的生物学偏好。** 最终仍用模型键排序只是为了让结果可重复。
-
-输出中的两个字段分别记录不同决定：
-
-- `reason`：为什么保留这个基因，如 `unique_with_evidence`、`unique_with_protein` 或 `2set_chain_consensus`。
-- `selection`：为什么选它作主代表，如 `rna_structure_depth`、`isoseq_chain_abundance` 或 `protein_coverage`。
-
-## 重复基因与同座位冲突
-
-RefAnno 使用以下规则识别重复基因和同座位冲突：
-
-1. 多外显子模型要求完整 CDS 内含子链一致，才归为同一结构组。
-2. 单外显子模型没有内含子可比，CDS 重叠达到较短模型的 90% 时归为同组。
-3. 不同结构组若位于同一座位、同一转录链，且 CDS 双向重叠任一比例超过 30%，判为重复/冲突模型；按上述代表规则保留优先者，其余写入 `dropped.gff3`，原因为 `locus_conflict_lower_rank`。
-4. 反义重叠基因不会因这一条规则互相删除，低重叠的相邻基因也可分别保留。
-
-双向 CDS 重叠计算如下：
-
-```python
-def reciprocal_cds_overlap(a, b):
-    value = blocks_coverage(a.cds, b.cds)
-    return value / max(a.cds_len, 1), value / max(b.cds_len, 1)
-
-if best.strand == other.strand and \
-        max(reciprocal_cds_overlap(best, other)) > args.conflict_overlap:
-    dropped[best.key] = "locus_conflict_lower_rank"
-```
-
-双向比例是必要的：一个短 CDS 可能几乎完全落入长 CDS，但只占长 CDS 的一小部分。任一方向超过阈值即冲突，可避免同一基因的长短版本同时进入最终注释。阈值可用 `--conflict-overlap` 调整，默认 `0.3`。
-
-### 冲突落选结构补挂
-
-被淘汰的冲突链中有一部分是真实的可变剪接链，直接丢弃会拉低基因匹配率。裁决结束后，RefAnno 会按 `locus_conflict` 关系找回落选模型，证据门控全部通过时把它作为获胜基因的备选转录本补挂（`reason=locus_conflict_reattach`），不新增基因、不改变主代表：
-
-- 多外显子模型（单外显子落选链边界证据太弱，不补挂）；
-- ORF 完整且 CDS ≥ `--reattach-min-cds`（默认 150 bp）；
-- 全部 CDS junction 有 RNA 支持，或有独立蛋白支持（二选一）；
-- 通过替代转录本结构检查（`valid_alternative`：读框、内部终止子、内含子长度、非经典 motif 需 RNA 支持）；
-- 与主代表及已挂替代链的内含子链不同；每基因最多补挂 `--reattach-max-per-gene`（默认 2）条，且不超过 `--max-isoforms` 上限。
-
-`--no-conflict-reattach` 可关闭该模块恢复旧行为。
-
-## 串联重复与二联体
-
-串联重复是基因组中的真实组织结构，不能与同一座位的冗余注释混为一谈。RefAnno 在完成主代表选择后，对最终基因按同染色体、同链和相邻位置进行聚类，**只标记，不删除串联成员**。
-
-相邻基因默认需同时满足：
-
-- 基因组间距不超过 20 kb；
-- CDS 长度比不超过 1.8；
-- CDS 区块数差不超过 1。
-
-相似关系可以沿相邻基因传递，形成一个重复簇。默认至少 3 个成员标为 `tandem`，恰好 2 个成员标为 `duplicate`。核心判据为：
-
-```python
-gap = max(0, model.cds[0][0] - previous.cds[-1][1] - 1)
-length_ratio = max(model.cds_len, previous.cds_len) / min(model.cds_len, previous.cds_len)
-similar = (
-    gap <= args.tandem_max_gap
-    and length_ratio <= args.tandem_cds_ratio
-    and abs(len(model.cds) - len(previous.cds)) <= 1
-)
-```
-
-最终 GFF 的基因行会增加：
-
-```text
-duplicate_type=tandem
-duplicate_cluster=TANDEM000001
-duplicate_size=3
-```
-
-`decision_report.tsv` 同样记录这三个字段，`summary.json` 提供 `tandem_clusters`、`tandem_genes`、`duplicate_clusters` 和 `duplicate_genes` 统计。可用以下参数调整：
-
-```text
---tandem-max-gap 20000
---tandem-cds-ratio 1.8
---tandem-min-members 3
---tandem-min-multi-depth 5
---tandem-min-protein-similarity 0.7
-```
-
-这些条件识别的是位置和结构相似的**候选重复簇**，不等同于经过序列系统发育验证的同源家族。
-
-### 重复家族参与的保留裁决
-
-重复信息不仅用于输出标签，也会在主代表选择前参与候选模型的保留判断。处理原则是：**真正相关的独立拷贝可以共享家族级证据，但不能共享精确到某个拷贝的证据。**
-
-位置和结构相似只用于形成候选簇。跨拷贝共享证据前，两个成员还须具有相同的蛋白靶标，或蛋白序列相似度达到 `--tandem-min-protein-similarity`（默认 0.7）。序列相似度使用蛋白全局编辑距离按较长序列归一化；没有相关成员的模型不能形成家族救援。
-
-- unique read 深度、unique junction 和 Iso-seq 完整链仍只归属于实际匹配的模型，不在家族成员之间传递。
-- 相关成员有合格蛋白支持时，可形成家族级蛋白证据。这对每个蛋白只保留一个最优命中的情况尤其有用，其他拷贝不会被误判为完全无同源支持。
-- 多重比对 CDS 覆盖 ≥0.5 且平均深度 ≥5 时，形成 `multi_depth` 家族证据。默认阈值可用 `--tandem-min-multi-depth` 调整。
-- 多重比对 junction 支持达到普通 junction 阈值的 3 倍时，形成 `multi_junction` 家族证据。
-- 单套注释中的候选重复成员可凭上述家族证据保留，原因是 `tandem_family_support`，并同时进入复核标签，避免与精确 unique 支持混淆。
-- 家族证据不增加直接证据等级，不改变同座位直接证据模型优先的规则，也不救援含内部终止子的模型。
-
-**二联体 `duplicate` 与多成员串联簇 `tandem` 享有相同的家族救援规则。** 一个成员有合格蛋白或家族级多重比对证据时，另一个成员也可保留。两类关系统一使用 `tandem_family_support` 作为保留原因。
-
-输出中的 `family_support` 记录具体来源，如 `protein`、`multi_depth`、`multi_junction` 或其组合；`family_donors` 和 `family_rescues.tsv` 进一步记录证据来自哪个模型、哪个最终基因和哪个重复簇。`cds_multi_depth` 和 `cds_multi_coverage` 记录模型自身的多重比对覆盖。`summary.json` 的 `tandem_family_retained_genes` 同时统计二联体和多成员串联簇。
-
-## 二代深度
-
-RefAnno 对每个二代 BAM 顺序扫描一遍，在同一趟里提取 junction 并按 CDS 块累计深度，不按基因做随机查询，因此在大基因组和深度较高的 BAM 上耗时与 BAM 总大小成正比，而不随模型数量倍增。扫描时同时保留每个 junction 在各 BAM 内的 unique 读数，输出阶段据此判断一条结构是否被同一样本完整支持（`n_bams_full_intron` / `n_bams_partial_intron`）。整链 CDS 平均深度只计一次，避免多内含子模型重复获得深度奖励。深度用于代表选择，不与蛋白支持混合成一个保留总分。unique/multi 深度和 junction 分开统计，多重比对证据不会伪装成某个拷贝的精确支持。
-
-**`--bam` 只应提供 RNA-seq 比对。** Hi-C、ATAC、基因组重测序等数据的覆盖度不是表达信号，却会被当作 CDS 深度参与裁决，使单外显子模型被误判为有 RNA 支持。RefAnno 在扫描时统计每个 BAM 的比对数和含剪接 reads 数并写入 `run_manifest.json`；若一个 BAM 的剪接 reads 比例低于 1%，会在运行时给出警告。
-
-## minisplice 剪接位点序列校验（有无转录组均可用）
-
-有些类群没有转录组数据，只能提供 GFF + 近缘蛋白；有转录组时序列校验同样有参考价值。接入 [minisplice](https://github.com/lh3/minisplice) 后它有三方面作用：
-
-1. **校验模型结构**：minisplice 用 1D-CNN 估计基因组中每个 GT/AG 位点是真实剪接位点的几率比分。RefAnno 检查每个 CDS 内含子的供体和受体分数：无 RNA 数据时，全部达到 `--min-splice-score`（默认 2）的多外显子模型记为 `sequence_supported`；任何模式下，存在未通过位点的多外显子模型都会加 `weak_splice_sites` 复查标记并计入风险分——**有 reads 支持但位点序列分很低的 junction 可能是多重比对造成的假象**，这正是有转录组时序列校验的主要价值。注意 minisplice 只评估 GT-AG（及 GC-AG）型位点，少数 AT-AC 型次要剪接体内含子没有分数，会被一并标记，人工复查时 motif 列可以区分。
-2. **改善远缘蛋白比对**：miniprot ≥0.16 时自动把分数文件通过 `--spsc` 传入，提高远缘同源比对的剪接位点准确性，从而改善无转录组模式下最关键的蛋白证据质量。
-3. **参与代表排序**：同座位冲突模型的排序中，位点通过率作为结构指标的一项参与比较。
-
-minisplice 不在 conda 仓库，需要从源码编译后用 `--minisplice` 指定路径：
+`minisplice` 不依赖 RNA 数据，只用 DNA 序列给剪接供体/受体打分，conda 里暂时没有包，需要自己编译一次（很快）：
 
 ```bash
 git clone https://github.com/lh3/minisplice && cd minisplice && make
 ```
 
-```bash
-refanno --set A=a.gff3 --set B=b.gff3 --genome genome.fa --proteins related.faa \
-  --minisplice /path/to/minisplice --threads 16 --outdir RefAnno_out
-```
+用法：在命令里加上 `--minisplice /path/to/minisplice`。
+- **没转录组时**：多外显子模型全部位点分数 ≥ `--min-splice-score`（默认 2）可记为 `sequence_supported`（只用于排序，**不能单独救活一个基因**）；
+- **有转录组时也很有用**：一条 junction 明明有 reads 支持、序列分却很低，可能是多重比对造成的假象，RefAnno 会给它打 `weak_splice_sites` 复核标记，提醒你人工看一眼；
+- **附带好处**：miniprot ≥0.16 时会自动用这些分数辅助同源比对（`--spsc`），提升远缘蛋白比对质量；
+- 也可以直接给预训练模型 `--splice-model model.kan` 或现成全基因组分数 `--splice-scores scores.tsv.gz` 跳过训练。
 
-模型来源有三种方式：
+---
 
-- 不提供 `--splice-model` 时，RefAnno 用**多套输入共同支持的转录本**（同一座位内 ≥2 个集合 CDS 剪接链完全一致的链，每条链取 CDS 最长者）自动训练和校准；一致链不足 500 条时退回可信集合（`egapx`/`eviann`/`e` 加 `--trusted-set`）的每基因最长转录本，再不足则用全部输入。训练数据、模型和分数都写入输出目录并按指纹缓存。
-- 脊椎动物/昆虫基因组可以下载预训练模型（如 Zenodo 上的 `vi2-7k.kan` 及 `.cali`）后用 `--splice-model vi2-7k.kan` 指定；旁边没有 `.cali` 时会用输入注释自动校准。
-- 已有全基因组分数文件（如 Zenodo 预计算的 human/fly 文件）时用 `--splice-scores score.tsv.gz` 直接提供，跳过训练与预测。
+## 自带小工具 1：检验你的注释有多少被转录证据支持（`refanno validate`）
 
-**序列校验是注释自洽性检查，不是独立证据**：ab initio 预测器本就会产生规范剪接位点，因此 `sequence_supported` 只提升代表排序、参与结构评价，不能单独保留基因；它真正的价值是反向使用——多外显子模型的位点未通过校验（`weak_splice_sites`）时值得人工查看。
+不需要金标参考注释，只拿 Iso-seq 和二代 BAM 检验任意 GFF（RefAnno 结果或 EVM、Mikado、PASA 结果都行）。最经典的用法是**留出验证**：跑 RefAnno 时不给 `--isoseq`，跑完再用 Iso-seq 独立检验它保下的基因准不准。
 
-## 可选 Iso-seq 增强
-提供 `--isoseq` 后，完整长读链独立参与结构和代表裁决。
-
-`--utr-consensus` 会对 CDS 兼容的长读进行局部链聚类。主导链达到分子数和主导度阈值后，可调整 UTR 外显子和末端；只有共识外显子完整覆盖 CDS 时才应用，CDS 不变。
-
-有 Iso-seq 时，每基因默认最多输出 3 条转录本：1 条主代表和最多 2 条替代链。Iso-seq 替代链须有不少于 2 条 Iso-seq 分子精确支持完整 CDS 内含子链，且 CDS 覆盖 ≥90%，蛋白或二代证据不能替代这一要求。没有 Iso-seq 时，替代链只能来自冲突落选结构补挂（见上文）。`--max-isoforms 1` 可关闭替代链输出。
-
-## 依赖
-
-- Python 3.8 或更高版本；
-- 读取 BAM 时需要 `pysam`；
-- 蛋白 FASTA 自动比对时需要 `miniprot`；
-- 可选：剪接位点序列校验需要自行编译的 `minisplice`（conda 无此包），用 `--minisplice` 指定路径；
-- 其他输入处理使用 Python 标准库。
-
-## 推荐比对参数
-
-以下 STAR 和 minimap2 是可选的上游步骤；如果已有符合要求的 BAM，可直接运行 RefAnno。
-
-### 二代 RNA-seq：STAR
-
-```bash
-STAR \
-  --genomeDir star_index \
-  --readFilesIn sample_R1.fastq.gz sample_R2.fastq.gz \
-  --readFilesCommand zcat \
-  --runThreadN 16 \
-  --twopassMode Basic \
-  --alignSJoverhangMin 8 \
-  --alignSJDBoverhangMin 1 \
-  --outFilterMultimapNmax 200 \
-  --outFilterMultimapScoreRange 50 \
-  --outFilterMismatchNmax 50 \
-  --outSAMattributes NH HI AS nM NM MD jM jI XS MC \
-  --outSAMprimaryFlag AllBestScore \
-  --outSAMtype BAM SortedByCoordinate \
-  --genomeLoad NoSharedMemory
-
-samtools index -c Aligned.sortedByCoord.out.bam
-```
-
-然后使用：
-
-```bash
---bam Aligned.sortedByCoord.out.bam
-```
-
-关键参数说明：
-
-- `NH` 用于区分唯一比对和多重比对 reads；唯一比对用于 CDS 深度，junction 则分别累计 unique/multi 支持。
-- `XS` 提供转录链方向；缺少或不可靠时，RefAnno 会根据基因组剪接 motif 补充判定。
-- RefAnno 对每个 BAM **顺序扫描一遍**，同时提取 junction 和 CDS 深度，不按基因区间随机查询，因此不要求 BAM 已排序或建索引；排序和索引仍建议保留，供 IGV 等工具使用。
-- `samtools index -c` 生成 CSI 索引，适合长 scaffold/contig；普通染色体规模也可使用默认 BAI 索引。
-- `--twopassMode Basic` 有助于发现未注释 junction，适合给基因结构纠错提供证据。
-
-### 可选 Iso-seq：minimap2
-
-HiFi/高质量 Iso-seq 推荐：
-
-```bash
-minimap2 \
-  -ax splice:hq \
-  -ub \
-  --secondary=no \
-  -t 16 \
-  genome.fa isoseq.hifi.fastq.gz \
-  | samtools sort -@ 8 -o isoseq.bam -
-
-samtools index -c isoseq.bam
-```
-
-较低质量的三代 reads 可将 `-x splice:hq` 改为 `-x splice`。
-
-其中 `-ub` 很重要：不要替换为 `-uf`，否则可能使负链转录本的链向判定产生偏差。RefAnno 会进一步用参考基因组上的 GT-AG、GC-AG、AT-AC 及其反向互补 motif 校验链向。
-
-有 Iso-seq 时才增加：
-
-```bash
---isoseq isoseq.bam --utr-consensus
-```
-
-### 蛋白比对
-
-不需要手动准备蛋白比对结果。提供 `--proteins related_proteins.faa` 后，程序自动以每个蛋白保留一个最优基因组命中的方式运行，并将结果用于 CDS 覆盖度计算和模型裁决；`--threads` 控制比对线程数。
-
-## 常用参数
-
-```text
---set NAME=GFF              输入集合，可重复
---genome GENOME.fa          基因组 FASTA，必需
---bam RNA.bam               二代 BAM，可重复
---proteins PROTEINS.faa     同源蛋白 FASTA
---isoseq ISO.bam            可选 Iso-seq BAM 或 BED12，可重复
---minisplice PATH           minisplice 可执行文件（源码编译，conda 无此包）
---splice-model FILE.kan     预训练 minisplice 模型；缺省自动训练
---splice-scores FILE.tsv    已有基因组剪接位点分数，跳过训练与预测
---min-splice-score 2        供体/受体位点通过校验的最低分数
---utr-consensus             可选 Iso-seq UTR 共识修正
---threads 16                蛋白比对线程数
---set-weight NAME=FLOAT     覆盖集合默认权重，仅用于后续代表排序
---trusted-set NAME          允许可信集合的单套模型直接保留
---max-isoforms 3            每基因总转录本上限，范围 1–3
---reattach-min-cds 150      冲突补挂备选转录本的最短 CDS
---reattach-max-per-gene 2   每个基因最多补挂的冲突落选转录本数
---id-prefix REFA            输出基因 ID 前缀
---outdir DIR                输出目录，必需
---gff-qualifiers            在 final/weak GFF 基因行追加 biotype、pseudo、partial 等质量属性
---citation                  打印引用信息并退出
-```
-
-蛋白比对结果会在输出目录缓存。缓存按基因组、蛋白、miniprot 版本、线程数和选项的 SHA256 指纹校验，任一项改变即自动失效并重新比对，不需要手动换输出目录。
-
-### 消融开关
-
-基准评测用，逐个关闭设计模块以度量其对结果的影响。默认全部关闭，开启与否都会记录在 `run_manifest.json` 的 `parameters` 中。
-
-```text
---no-family-rescue          关闭重复家族救援：无直接证据的家族成员按 unique_no_evidence 淘汰
---no-splice-scores          忽略 minisplice：不训练、不加载位点分数，也不把 spsc 传给 miniprot
---uniform-source-weights    所有输入集合权重设为 1.0
---keep-locus-conflicts      保留同座位冲突中排名较低的结构，不做冲突删除
---no-conflict-reattach      关闭冲突补挂：落选链不再作为备选转录本挂回获胜基因
---no-rna-gate               关闭单源模型 RNA 证据门控：有任意 junction 或深度证据即保留
---rank-by-source-weight     主代表排序时来源权重优先于结构覆盖度
-```
-
-`--utr-consensus` 与 `--max-isoforms 1` 本身就是对应模块的开关，不另设参数。
-
-## 工程结构与测试
-
-核心代码按职责拆分：
-
-```text
-refanno/
-├── cli.py             命令行与主流程；validate / calibrate 子命令按首参数分派
-├── models.py          转录本、长读链和蛋白命中数据模型；ORF 状态判定
-├── evidence.py        GFF/BAM/BED12、蛋白与深度证据
-├── splice.py          minisplice 训练、预测、缓存与位点索引
-├── adjudication.py    结构评估、保留和代表裁决
-├── consensus.py       UTR 共识与可变剪切
-├── matching.py        预测注释对参考的匹配与四级指标（calibrate 与 bench 共用）
-├── validate.py        refanno validate：用转录证据独立检验任意 GFF3
-├── calibrate.py       refanno calibrate：用参考注释校准各证据等级
-├── output.py          GFF3、蛋白、报告和摘要输出
-└── audit.py           运行清单（含分阶段计时与资源）、输入输出校验和
-bench/                 基准评测脚本（数据下载、比对、输入集、指标、分层、消融、敏感度）
-```
-
-`RefAnno.py` 是源码兼容入口；安装后的 `refanno`、`refanno-validate`、`refanno-calibrate` 和 `python -m refanno` 使用同一套实现。输出摘要有独立的 `output_schema_version`（当前 1.4），报告列由端到端测试固定。
-
-开发模式安装和测试：
-
-```bash
-python -m pip install --no-deps -e .
-python -m unittest discover -v
-```
-
-测试共 75 个用例：端到端用例覆盖真实合成 BAM 的深度与 junction、蛋白保留、重复家族救援及其 donor 记录、非同源相邻模型不得互相救援的反例、同座位冲突关系、冲突落选结构的证据门控补挂及其消融关闭、单源模型 RNA 证据门控及其消融关闭、代表优先级、Iso-seq 可变剪切、UTR 修订的 `changes.tsv` 记录、miniprot 缓存复用与失效；`test_evidence_profile.py` 锁定证据档案的列集合、行序与 `decision_report.tsv` 的对应关系，以及 `feature_counts.tsv` 与 `summary.json` 的交叉一致，并检查 `evidence_sources.tsv` 覆盖全部输出转录本与逐 BAM 内含子支持的计数口径；`test_chimera.py` 覆盖串联融合与旁系嵌合的正反例（重叠成员、全长同源蛋白、同一 target 两次命中）；`test_golden.py` 把默认运行的 18 个输出文件、`decision_report.tsv` 的值和 `summary.json` 与基线指纹（`tests/golden/`）比对，保证新功能在默认关闭时输出逐字节不变，有意变更时运行 `python -m tests.update_golden`；其余用例覆盖 validate、calibrate、matching、消融开关、运行清单和 bench 指标库。环境中有 miniprot 时还会运行蛋白 FASTA 自动比对集成测试；也可用 `REFANNO_MINIPROT=/path/to/miniprot` 指定可执行文件。GitHub Actions 对推送和 Pull Request 运行同一套测试，打 `v*` tag 时构建并推送容器镜像。
-
-## 输出
-
-| 文件 | 内容 |
-|---|---|
-| `final.gff3` | 高置信最终基因：有直接证据（Iso-seq/二代/同源蛋白/序列校验）或多集合一致共识；含 mRNA、exon、CDS 和 UTR，可载入 IGV |
-| `final.proteins.faa` | 高置信层全部转录本按最终 CDS 翻译的蛋白 |
-| `weak.gff3` | 弱支持基因：`family_indirect`、`annotation_only`、`untested` 且非共识；属性与 final 相同但明确隔离，不建议直接进入下游分析 |
-| `weak.proteins.faa` | 弱支持层转录本的蛋白 |
-| `decision_report.tsv` | 结构状态、证据等级、ORF 状态、保留原因、代表依据、各类证据指标、同链来源模型 |
-| `evidence_profile.tsv` | 逐转录本的证据档案：位点编号、final/weak/dropped 分层、同座位冲突角色、biotype、pseudo/partial、非经典剪接数与最弱 junction 支持、逐 BAM 内含子支持、CDS 最小深度与零覆盖比例、融合/嵌合候选标记；覆盖保留与淘汰的全部模型 |
-| `evidence_sources.tsv` | 证据来源长表：一行一个 `(transcript, source_type, source_name)`，可直接回答某条输出转录本由哪些 GFF 集合、BAM、Iso-seq、蛋白和序列校验支持，以及各自的精确程度 |
-| `feature_counts.tsv` | 提交级分类计数（基因/转录本两档），与 `summary.json` 的对应键由单测锁定一致 |
-| `decision_events.tsv` | 每个输入模型的去向：主代表、替代转录本或淘汰，以及原因和相关模型 |
-| `junction_evidence.tsv` | 逐 junction 的 unique/multi reads、Iso-seq 分子、motif 和支持状态 |
-| `supporting_junctions.bed` | 最终主代表和替代转录本的支持 junction，可直接载入 IGV |
-| `family_rescues.tsv` | 被家族证据救援的基因、donor 模型、重复簇、证据类型和数值 |
-| `changes.tsv` | UTR 共识修订前后 exon、CDS 是否改变、支持分子和主导度 |
-| `review.gff3` | 需要人工复查的模型：部分结构支持、间接救援或无结构支持 |
-| `gene_confidence.bed` | 全部最终基因的 BED9 置信度轨道：itemRgb 按证据等级着色，score 为 0–1000 置信度，名称带证据等级 |
-| `curation_sites.bed` | 需要人工矫正的位点轨道，按风险分从高到低排序，名称标注主要问题（internal_stop、UTR 歧义、证据等级等） |
-| `conflicting_models.gff3` | 同座位冲突中被淘汰的模型及其获胜基因 |
-| `dropped.gff3` | 其余未保留模型及原因 |
-| `input_fates.tsv` | 每套输入的模型数、完整 CDS 数、结构支持数和最终去向 |
-| `qc_report.html` | 离线 QC 报告：运行概览、证据等级与保留原因分布、输入集合命运、最终基因集结构、逐 BAM 与 junction 统计、Iso-seq/蛋白证据分布、重复家族与救援、复查优先级 Top 50、融合/嵌合候选 |
-| `summary.json` | 软件与输出格式版本，以及基因、转录本、结构状态、修订和证据等级统计 |
-| `run_manifest.json` | 命令、参数、运行环境版本、起止时间、分阶段耗时（`phases_seconds`）、峰值内存与 CPU（`resources`）、输入输出文件大小与 SHA256；每个 BAM 另记录比对数、MAPQ 通过数和含剪接 reads 数 |
-| `miniprot.cache.json` | 蛋白比对缓存指纹，输入或参数改变时自动失效 |
-
-`decision_report.tsv` 不再提供混合 `score`。主要字段包括：
-
-- `structure_status`、`structure_coverage`、`junctions_supported`、`junctions_total`：结构可信程度；
-- `complete_cds`、`orf_status`：按最终 CDS 翻译判定，`orf_status` 为 complete / no_start / no_stop / no_start_no_stop / internal_stop / frame_error；
-- `evidence_class`：模型最终依据的最高证据等级，含义见下节；
-- `reason`：基因保留原因；
-- `selection`：主代表选择依据；
-- `cds_depth`、`cds_coverage`、`isoform_molecules`：转录证据；
-- `splice_sites_supported`、`splice_min_score`：minisplice 序列校验的内含子通过数与最弱位点分数；
-- `protein_target`、`protein_identity`、`protein_coverage`、`protein_query_coverage`：同源蛋白证据；
-- `family_support`、`family_donors`、`duplicate_type/cluster/size`：重复家族证据、donor 与标记；
-- `support`、`n_source_sets`、`source_models`：同链组包含的输入集合名、集合数与全部来源模型；
-- `review`：内部终止子、家族间接保留或 UTR 共识不确定等复核标签；
-- `output_tier`：`final`（高置信）或 `weak`（弱支持）。
-
-**final/weak 分层**：`final.gff3` 只放高置信基因——证据等级为 `isoseq_exact`、`short_read_complete`、`short_read_partial`、`homology_only`、`sequence_only`，或保留原因是多集合一致链共识（`2set/3set_chain_consensus`）。其余基因（`family_indirect`、`annotation_only`、`untested` 且非共识）写入 `weak.gff3`。这样在没有转录组数据的物种上，下游不会把"凭可信来源或家族间接证据留下来的基因"和"有独立证据筛选过的基因"混成一个合集使用。两层的基因 ID 连续编号，`decision_report.tsv` 的 `output_tier` 列记录每个基因的去向。
-
-`summary.json` 中的 `review_genes` 和 `structural_changes` 分别给出需要复查的基因数和实际发生 UTR 修订的基因数，`evidence_classes` 按等级统计最终基因。
-
-## 证据链与复查
-
-每个最终基因都带有 `evidence_class`，表示它依据的最高证据等级，从强到弱为：
-
-| 等级 | 含义 |
-|---|---|
-| `isoseq_exact` | 完整 CDS 剪接链有 Iso-seq 分子精确支持 |
-| `short_read_complete` | 全部 CDS junction 有二代支持，或单外显子达到覆盖和深度要求 |
-| `short_read_partial` | 有部分二代 RNA 证据，但结构未全部支持 |
-| `homology_only` | 没有可达阈值的 RNA 结构支持，凭合格同源蛋白保留 |
-| `family_indirect` | 凭重复家族的间接证据保留，自身无直接证据 |
-| `sequence_only` | 无 RNA 与蛋白证据，但全部 CDS 内含子通过 minisplice 序列校验 |
-| `untested` | 没有 RNA 数据，无法评价转录结构 |
-| `annotation_only` | 有 RNA 数据但未获结构支持，也未进入其他通道 |
-
-推荐的 IGV 复查方式是同时载入 `final.gff3`、`review.gff3` 和 `supporting_junctions.bed`：`final.gff3` 查看保留结果，`review.gff3` 高亮需要复核的模型，`supporting_junctions.bed` 直接对照 BAM 中的剪接位点。发现可疑基因后，再到 `decision_report.tsv` 查看该基因的证据指标和 `review` 标签，在 `decision_events.tsv` 追溯同座位被淘汰的模型，在 `junction_evidence.tsv` 查看逐 junction 的 reads 支持。`family_indirect` 的基因可沿 `family_rescues.tsv` 找到提供证据的 donor 模型。
-
-`qc_report.html` 不依赖外部资源，可直接用浏览器打开。报告分十节：运行概览；证据链（证据等级、保留原因、主代表依据、结构状态分布，证据等级 × 单外显子交叉表，final/weak 分层 × 证据等级，可选的 minisplice 序列校验小节）；输入集合命运（保留率、final/weak 贡献、淘汰原因分布、集合间一致链矩阵）；最终基因集的外显子数/CDS 长度/转录本数分布；RNA 证据（逐 BAM 统计并对剪接率异常的 BAM 给出警告、主代表 junction 支持与弱支持 junction 列表、CDS 深度与覆盖度分箱及二维交叉）；Iso-seq 证据（含 UTR 修订的长度变化分布）；蛋白同源证据（一致性分布，并在命中高度一致时提示自我确认风险）；重复与基因家族（含家族救援明细）；复查优先级（review 标记计数与按风险分排序的 Top 50 基因）；融合/嵌合候选（两类标记的保留与淘汰计数、保留基因中的候选明细）。基因数量和 BUSCO 不能单独证明结构正确，QC 报告因此以证据等级分布、复查清单和结构变更为主线，而不是只给一个通过比例。
-
-### 证据档案与提交级计数
-
-`evidence_profile.tsv` 把"这条转录本凭什么被保留"压成一行，覆盖保留与淘汰的全部模型：`locus_id` 给出同一位点编号，`decision_bucket` 标 final / weak / dropped，`conflict_role` 与 `conflict_gene_id` 记录同座位冲突的胜负关系，`gene_biotype` 按 `orf_status` 判定为 `protein_coding` / `pseudogene`（内部终止或移码）/ `unknown`（既无起始也无终止），`partial` 标记 5′ 或 3′ 截断，`noncanonical_junctions` 与 `min_junction_unique` 给出非经典剪接数与最弱 junction 支持。`n_bams_full_intron` 是全部 CDS 内含子都在该 BAM 内达到 `--min-sj` unique reads 的 BAM 数，`n_bams_partial_intron` 是至少支持一个 CDS 内含子的 BAM 数：前者回答"这条结构是否被同一样本完整支持"，后者回答"是否有样本支持其局部"。`cds_min_depth` 是最弱 CDS 碱基的深度（unique + 多重比对合计，未覆盖记 0），`cds_low_depth_fraction` 是深度为 0 的 CDS 碱基比例，用来区分"整体够深但局部塌陷"。没有 `--bam` 时深度两列为 `.`，逐 BAM 两列为 0；单外显子基因没有内含子，逐 BAM 两列同样为 0；`--sj` 预计算的 junction 文件没有 BAM 归属，不计入。`tandem_fusion_candidate` 与 `paralog_chimera_candidate` 只标记、不参与裁决、不删除模型：前者表示模型 CDS 可在某个内含子处切成两段，两段分别被同一串联邻域内两个互不重叠的模型覆盖 ≥80%；后者表示前后段分别被不同蛋白 target 覆盖 ≥80%（或同一 target 在模型内两次不连续命中），且没有任何单一 target 已覆盖模型 ≥80%（否则结构可由单条蛋白解释，不视为嵌合）。两者都是复查线索，不是判定结论。保留转录本的行序与 `decision_report.tsv` 一致，其后接 dropped 模型，可直接用 `transcript_id` join。
-
-`evidence_sources.tsv` 是长表，一行一个 `(transcript_id, source_type, source_name)`，只覆盖实际写入 `final.gff3` / `weak.gff3` 的转录本（dropped 模型看 `evidence_profile.tsv`）。`source_type` 取 `gff` / `bam` / `isoseq` / `protein` / `splice`：
-
-- `gff`：`source_name` 是 `--set` 的集合名，`precise_junctions` 是该集合模型与最终模型一致的 junction 数，`coverage` 是该集合模型 CDS 被最终模型覆盖的比例；
-- `bam`：`source_name` 是 BAM 文件名，`precise_junctions` 是该 BAM 中至少有 1 条剪接读段覆盖的 junction 数，`full_intron_support=1` 表示全部 CDS 内含子都有该 BAM 的读段。当前只记录来源位掩码，不记录每个 BAM 的读段计数，因此这里不套用 `--min-sj` 阈值；每 BAM 的读段计数与 `--sj` 预计算 junction 文件的归因留待后续版本；
-- `isoseq`：`source_name` 是 BAM/BED12 文件名，`molecules` 是精确支持该链的分子数，`precise_junctions` 等于该转录本的内含子总数，`full_intron_support` 恒为 1；
-- `protein`：`source_name` 是 miniprot target，`identity` 与 `coverage` 给出同源支持强度，junction 相关列记 `.`；
-- `splice`：`source_name` 是 `minisplice` 或 `splice-scores`，`precise_junctions` 是两端剪接位点分数都达阈值的 junction 数。
-
-没有某类证据时不会出现对应行；无法从现有结构可靠还原的字段统一写 `.`，不用推断值填充。
-
-`feature_counts.tsv` 是提交级验收口径，一行一个指标，只统计保留的转录本（不含 dropped）。`genes_total`、`genes_final`、`genes_weak`、`transcripts_total` 等与 `summary.json` 同义键完全相等，由 `tests/test_evidence_profile.py` 锁定，避免两套统计漂移。
-
-`--gff-qualifiers` 打开后，`final.gff3` / `weak.gff3` 的 gene 行会追加 `biotype`、`pseudo=true`、`partial=true`、`noncanonical_junctions=N`、`min_junction_support=N`，并把 `gene_biotype` 修正为真实分类；默认关闭时 GFF 与 1.3.0 逐字节一致。非经典剪接不复用 GFF3 的 `exception` 属性——该词在 GenBank 提交语境下专指测序/组装质量问题，混用会误导下游。
-
-## 留出验证：`refanno validate`
-
-不看参考注释，只用转录证据检验任意 GFF3（RefAnno 的 final/weak/dropped，或 EVM、Mikado、PASA 的输出）。典型用法是留出验证：RefAnno 不喂 Iso-seq 跑一遍，再用 Iso-seq 独立检验保下来的基因。
-
+**检验完整结果（直接用 `final.gff3`）：**
 ```bash
 refanno validate \
-  --gff RefAnno_holdout/final.gff3 \
-  --weak-gff RefAnno_holdout/weak.gff3 \
-  --dropped-gff RefAnno_holdout/dropped.gff3 \
+  --gff RefAnno_out/final.gff3 \
   --genome genome.fa \
-  --isoseq isoseq.bam \
-  --bam RNA.sorted.bam \
-  --decision-report RefAnno_holdout/decision_report.tsv \
-  --outdir holdout_validate
+  --isoseq isoseq.bam --bam RNA.sorted.bam \
+  --decision-report RefAnno_out/decision_report.tsv \
+  --outdir validate_all
 ```
 
-每条含 CDS 的转录本得到一个判定：`exact`（Iso-seq 分子精确支持完整 CDS 剪接链，默认 ≥2 个分子）、`partial`（至少一个 junction 有 Iso-seq 或二代支持）、`depth_only`（只有 CDS 深度）、`none`（有 Iso-seq 读段覆盖该位点但无支持）、`untestable`（Iso-seq 在该位点没有读段，不计入分母）。输出 `validation.tsv`（逐转录本）、`validation_by_class.tsv`（按 output_tier × evidence_class 的支持率）和 `validation_summary.json`。给了 `--decision-report` 时按 `transcript_id` 连接证据等级；没给则只按 tier 汇总。
+**想分开统计高置信和弱支持两层：**
+```bash
+refanno validate \
+  --gff RefAnno_out/high_confidence.gff3 \
+  --weak-gff RefAnno_out/weak.gff3 \
+  --genome genome.fa \
+  --isoseq isoseq.bam --bam RNA.sorted.bam \
+  --decision-report RefAnno_out/decision_report.tsv \
+  --outdir validate_by_tier
+```
 
-阈值：`--min-molecules`（默认 2）、`--min-coverage`（精确链所需 CDS 覆盖，默认 0.9）、`--min-sj`（junction 所需二代 unique reads，默认 3）。
+> **新手最容易踩的坑（千万别这么写）**：**不要同时传 `--gff final.gff3 --weak-gff weak.gff3`**！因为 1.5.0 起 `final.gff3` 已经包含弱支持基因了，这样传会让弱支持基因被重复算两次。分开统计就用上面的 `high_confidence.gff3` + `weak.gff3`（两份互不重叠）。
 
-## 分级校准：`refanno calibrate`
+每条转录本得到一个判定：`exact`（Iso-seq 精确支持完整链）、`partial`（至少一个 junction 有支持）、`depth_only`（只有深度）、`none`（有读段但结构无支持）、`untestable`（位点无 Iso-seq 覆盖，不计入分母）。输出 `validation.tsv` 和按层×证据等级汇总的 `validation_by_class.tsv`。
 
-有可信参考注释时，度量每个证据等级和置信色带的真实正确率。匹配口径（CDS 内含子链完全相同；单外显子 CDS 互覆 ≥0.8；预测链是参考链子集记为 contained）与 `bench/` 评测完全一致。
+## 自带小工具 2：有参考注释时算各证据层的准确率（`refanno calibrate`）
+
+有可信参考注释（比如近缘品系高质量注释）时，算每个证据层、每个置信色带的精确率（带 Wilson 95% 置信区间）：
 
 ```bash
+# 分开统计高置信层和弱支持层（两份文件互不重叠）
 refanno calibrate \
-  --gff RefAnno_out/final.gff3 \
+  --gff RefAnno_out/high_confidence.gff3 \
   --weak-gff RefAnno_out/weak.gff3 \
   --reference trusted_annotation.gff3 \
   --outdir calibration
 ```
+只想对完整输出算总体表现，直接 `--gff RefAnno_out/final.gff3` 即可（同样别和 `weak.gff3` 重复传）。结果在 `calibration_by_class.tsv` 和 `calibration_by_band.tsv`。
 
-输出 `per_gene.tsv`（每个基因的等级、色带、分值、匹配状态与参考基因）、`calibration_by_class.tsv`（tier × evidence_class 的 n / exact / contained / unmatched / precision / Wilson 95% 区间）、`calibration_by_band.tsv`（同上，按色带）和 `calibration.json`。`--subset genes.txt` 只对指定参考基因计 recall。
+---
 
-## 基准评测
+## 上游数据准备小贴士（少走弯路）
 
-`bench/` 提供与 EVM / Mikado / PASA 同输入对比的脚本：参考数据下载、STAR/minimap2 比对、四套输入集、四级指标与 ORF 完整率、按表达量/输入一致数/串联簇分层、消融矩阵和阈值敏感度。数据规则、指标定义与当前状态见 `bench/README.md`。
+### 二代 RNA-seq BAM（STAR）
+- **只给 RNA-seq BAM**！不要把 ATAC、Hi-C、DNA 重测序 BAM 传进 `--bam`——它们没有剪接信号，会被当成 CDS 深度误导单外显子判断。如果某个 BAM 含剪接 reads 比例低于 1%，RefAnno 会主动在日志里警告（统计写入 `run_manifest.json`）。
+- 推荐 STAR 双遍比对（`--twopassMode Basic`）方便发现未注释的新 junction；保留 `NH` 标签区分 unique/multi 比对、`XS` 标签辅助判断链方向：
+```bash
+STAR --genomeDir star_index --readFilesIn sample_R1.fastq.gz sample_R2.fastq.gz \
+  --readFilesCommand zcat --runThreadN 16 --twopassMode Basic \
+  --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 \
+  --outFilterMultimapNmax 200 --outFilterMultimapScoreRange 50 --outFilterMismatchNmax 50 \
+  --outSAMattributes NH HI AS nM NM MD jM jI XS MC --outSAMprimaryFlag AllBestScore \
+  --outSAMtype BAM SortedByCoordinate --genomeLoad NoSharedMemory
+samtools index -c Aligned.sortedByCoord.out.bam
+```
+（RefAnno 顺序扫一遍 BAM 同时算深度和 junction，不强制要求已排序或建索引，但排好序建索引方便你在 IGV 里一起看。）
 
-## 对接 GSAman 人工矫正
+### 可选 Iso-seq（minimap2）
+```bash
+minimap2 -ax splice:hq -ub --secondary=no -t 16 genome.fa isoseq.hifi.fastq.gz \
+  | samtools sort -@ 8 -o isoseq.bam -
+samtools index -c isoseq.bam
+```
+注意用 `-ub` 而不是 `-uf`，避免负链转录本链向判错。质量稍差的三代读段用 `-x splice` 代替 `-x splice:hq`。
 
-RefAnno 的输出可以直接进入 [GSAman](https://github.com/CJ-Chen/GSAman) 的"人工介入"矫正流程。推荐按以下方式组织轨道：
+### 蛋白证据 `--proteins` 的最重要提醒
+**请给“近缘的其他物种”的蛋白**（比如给拟南芥注释就用药用野生近缘种或拟南芥属近缘种蛋白），**不要拿待注释基因组自己预测出来的蛋白**！用自己蛋白会变成“预测器自己证明自己对了”，分辨不出假基因和转座子 ORF。RefAnno 发现超过 30% 的蛋白命中一致性为 1.0 时会在运行时警告你。
 
-1. `cp final.gff3 final.gsaman.gff3` 后导入，即进入可编辑模式（GSAman 通过 `.gsaman` 后缀开启编辑），矫正完成后从 GSAman 导出 GFF3；
-2. 载入基因组 FASTA 和二代 BAM（同一次运行使用的比对文件）；
-3. 载入 `supporting_junctions.bed`，直接对照每个保留 junction 的 reads 支持；
-4. 载入 `curation_sites.bed` 作为矫正任务清单：文件按风险分从高到低排序，从上到下逐个跳转处理即可；名称中的后缀说明该位点的主要问题（`internal_stop`、`utr_consensus_ambiguous`、`homology_only` 等）；
-5. 可选载入 `gene_confidence.bed` 作为全局底色轨道，一眼区分可信区与风险区。
+---
 
-颜色与置信度约定：
+## 常见问题（FAQ）
 
-| 颜色 | 含义 |
-|---|---|
-| 红 | 含内部终止子，优先级最高 |
-| 绿 | Iso-seq 精确支持或二代完整支持，且无复查标记 |
-| 黄 | 二代部分支持 |
-| 橙 | 仅凭同源蛋白或重复家族间接证据保留 |
-| 灰 | 无有效证据 |
+**Q1：`final.gff3`、`high_confidence.gff3` 和 `weak.gff3` 到底什么关系？**
+A：`final.gff3` = 全部保留基因（完整主结果），`high_confidence.gff3`（高置信）和 `weak.gff3`（弱支持）是它的两个互不重叠的子集，两者合起来正好等于 `final.gff3`。平时直接用 `final.gff3` 即可，追求极致稳妥再单独用 `high_confidence.gff3`。
 
-BED 第 5 列 score 是 0–1000 的置信度：以证据等级为基准分（isoseq_exact 900、short_read_complete 800、short_read_partial 550、homology_only 400、family_indirect 300、annotation_only 200），每有一个不支持的 junction 扣 30、每有一个复查标记扣 50，内部终止子直接压到 50。`curation_sites.bed` 的排序规则与 `qc_report.html` 第 9 节的风险分一致。
+**Q2：我是 1.4.x 老用户，原来脚本里写的 `final.gff3` 怎么办？**
+A：如果你原脚本想要的是“纯高置信”，把路径改成 `high_confidence.gff3` 就行；如果你本来就要合并集，现在直接用 `final.gff3` 还省了一步合并。
+
+**Q3：无转录组的物种结果里 `untested` 多正常吗？**
+A：正常，没有 RNA 数据时模型状态就是 `untested`。此时主要看蛋白支持、多源链共识，以及可选的 minisplice 序列分；建议对弱支持或标了 `review` 的基因用 GSAman 配合近缘蛋白和序列做一轮人工抽查。
+
+**Q4：为什么多源一致 2 个源但边界略偏的两个模型没被拼成一条新链？**
+A：这是刻意设计。RefAnno 按**完整 CDS 内含子链**分组，绝不把不同模型的片段拼起来合成新基因；一条部分错的链不会继承另一条链的局部票数。
+
+**Q5：结果能直接拿去投 GenBank 或发文章用吗？**
+A：可以，输出是标准 GFF3（含 CDS/exon/mRNA 和属性）。如果有物种特定提交规范（如 NCBI 的 `gene`/`locus_tag` 要求），按提交要求补一下对应属性即可；开 `--gff-qualifiers` 可附加 `pseudo`、`partial` 等提示字段。
+
+---
+
+## 开发者与测试
+
+代码按职责拆分在 `refanno/` 目录下（`cli.py` 主入口，`adjudication.py` 保留与代表裁决，`consensus.py` 异构体与 UTR 共识，`output.py` 文件与报告输出，`validate.py` / `calibrate.py` 两个子命令，`audit.py` 审计清单）。
+
+开发模式安装与跑测试：
+```bash
+python -m pip install --no-deps -e .
+python -m unittest discover -v
+```
+测试覆盖端到端合成 BAM/蛋白/串联救援、冲突补挂、RNA 门控消融、多文件一致性以及 golden 基线指纹比对；若有意修改输出格式，运行 `python -m tests.update_golden` 更新基线并请在提交说明里写清楚原因。GitHub Actions 会对每次 push 和 PR 自动跑测试，打 `v*` 标签自动构建推送容器镜像到 GHCR。
+
+基准对比脚本在 `bench/`（输入下载、STAR/minimap2 比对、指标统计、分层与消融），详细说明见 `bench/README.md`。
 
 ## 许可证与引用
 
-RefAnno 使用 MIT License，详见 `LICENSE`。`refanno --citation` 打印引用信息；`CITATION.cff` 供 Zenodo 生成版本 DOI，引用时请同时注明软件版本和文章。
+RefAnno 采用 **MIT License**（详见 `LICENSE`）。
+- 运行 `refanno --citation` 查看引用说明；仓库根目录的 `CITATION.cff` 支持 Zenodo 自动生成版本 DOI。
+- 在文章中使用本软件时，请注明软件版本号（1.5.0 起输出 `final.gff3` 为完整保留集）；RefAnno 论文正在整理中，发表后请一并引用。
